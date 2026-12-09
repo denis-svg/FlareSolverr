@@ -11,6 +11,8 @@ import urllib.parse
 from selenium.webdriver.chrome.webdriver import WebDriver
 import undetected_chromedriver as uc
 
+from connect_to_relay import ConnectToRelay
+
 FLARESOLVERR_VERSION = None
 PLATFORM_VERSION = None
 CHROME_EXE_PATH = None
@@ -195,7 +197,12 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
         options.add_argument('--user-agent=%s' % USER_AGENT)
 
     proxy_extension_dir = None
-    if proxy and all(key in proxy for key in ['url', 'username', 'password']):
+    relay = None
+    if proxy and 'url' in proxy and proxy.get('connectTo'):
+        # The relay carries the credentials, so Chrome needs no proxy extension.
+        relay = ConnectToRelay(proxy)
+        options.add_argument('--proxy-server=%s' % relay.url)
+    elif proxy and all(key in proxy for key in ['url', 'username', 'password']):
         proxy_extension_dir = create_proxy_extension(proxy)
         disabled_features.append('DisableLoadExtensionCommandLineSwitch')
         options.add_argument("--load-extension=%s" % os.path.abspath(proxy_extension_dir))
@@ -239,8 +246,21 @@ def get_webdriver(proxy: dict = None) -> WebDriver:
                            windows_headless=windows_headless, headless=get_config_headless())
     except Exception as e:
         logging.error("Error starting Chrome: %s" % e)
+        if relay is not None:
+            relay.close()
         # No point in continuing if we cannot retrieve the driver
         raise e
+
+    if relay is not None:
+        quit_driver = driver.quit
+
+        def quit_and_close_relay(*args, **kwargs):
+            try:
+                return quit_driver(*args, **kwargs)
+            finally:
+                relay.close()
+
+        driver.quit = quit_and_close_relay
 
     # save the patched driver to avoid re-downloads
     if driver_exe_path is None:
