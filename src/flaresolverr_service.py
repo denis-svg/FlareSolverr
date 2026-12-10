@@ -357,8 +357,9 @@ def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> Challenge
     disable_media = utils.get_config_disable_media()
     if req.disableMedia is not None:
         disable_media = req.disableMedia
+    block_urls = list(req.blockUrls or [])
     if disable_media:
-        block_urls = [
+        block_urls += [
             # Images
             "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp", "*.svg", "*.ico",
             "*.PNG", "*.JPG", "*.JPEG", "*.GIF", "*.WEBP", "*.BMP", "*.SVG", "*.ICO",
@@ -371,13 +372,14 @@ def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> Challenge
             "*.woff", "*.woff2", "*.ttf", "*.otf", "*.eot",
             "*.WOFF", "*.WOFF2", "*.TTF", "*.OTF", "*.EOT"
         ]
-        try:
-            logging.debug("Network.setBlockedURLs: %s", block_urls)
-            driver.execute_cdp_cmd("Network.enable", {})
-            driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": block_urls})
-        except Exception:
-            # if CDP commands are not available or fail, ignore and continue
-            logging.debug("Network.setBlockedURLs failed or unsupported on this webdriver")
+    # set even when empty: a reused session keeps the previous request's list otherwise
+    try:
+        logging.debug("Network.setBlockedURLs: %s", block_urls)
+        driver.execute_cdp_cmd("Network.enable", {})
+        driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": block_urls})
+    except Exception:
+        # if CDP commands are not available or fail, ignore and continue
+        logging.debug("Network.setBlockedURLs failed or unsupported on this webdriver")
 
     # navigate to the page
     logging.debug(f"Navigating to... {req.url}")
