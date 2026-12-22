@@ -148,8 +148,9 @@ class Browser:
             raise
 
     def _launch_options(self) -> dict:
+        # always a Windows fingerprint: the image keeps only the fonts a Windows browser shows
         options = {"headless": False, "humanize": True, "geoip": utils.get_config_geoip(),
-                   "env": dict(os.environ)}
+                   "os": "windows", "env": dict(os.environ)}
         proxy = playwright_proxy(self.proxy)
         if proxy:
             logging.debug("Using browser proxy: %s", proxy["server"])

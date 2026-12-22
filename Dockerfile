@@ -21,7 +21,10 @@ RUN pip install -r requirements.txt \
     && chown -R flaresolverr:flaresolverr "$(python -c 'import camoufox, os; print(os.path.dirname(camoufox.__file__))')"
 
 USER flaresolverr
-RUN python -m camoufox fetch
+# The browser always claims Windows (browser.py), so the Mac- and Linux-only fonts (~1 GB)
+# are never shown. Removed in the same layer as the fetch, or the image would keep them.
+RUN python -m camoufox fetch \
+    && rm -rf /app/.cache/camoufox/fonts/M /app/.cache/camoufox/fonts/L /app/.cache/camoufox/fonts/LM
 
 COPY src .
 COPY package.json ../
