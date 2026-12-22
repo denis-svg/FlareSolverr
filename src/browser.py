@@ -129,8 +129,9 @@ class Browser:
     """One Camoufox on its own thread: Playwright's sync API only works on the thread that
     started it, and waitress serves each request on whichever thread is free."""
 
-    def __init__(self, proxy: Optional[dict] = None):
+    def __init__(self, proxy: Optional[dict] = None, main_world: bool = False):
         self.proxy = proxy
+        self.main_world = main_world
         self.display: Optional[Display] = None
         self.page = None
         self.keys = None
@@ -155,7 +156,9 @@ class Browser:
         # No uBlock Origin: its filter lists held ~1 GB per browser, two solves no longer fit
         # in a 3Gi sidecar (kernel OOM, exit 137 on NC 12-22).
         options = {"headless": False, "humanize": True, "geoip": utils.get_config_geoip(),
-                   "os": CAMOUFOX_OS, "main_world_eval": True, "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
+                   "os": CAMOUFOX_OS, "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
+        if self.main_world:
+            options["main_world_eval"] = True
         proxy = playwright_proxy(self.proxy)
         if proxy:
             logging.debug("Using browser proxy: %s", proxy["server"])

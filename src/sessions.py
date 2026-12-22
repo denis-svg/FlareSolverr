@@ -16,6 +16,7 @@ class Session:
     proxy: Optional[dict] = None
     tabs: bool = False
     tab_of: Optional[str] = None
+    main_world: bool = False
 
     def lifetime(self) -> timedelta:
         return datetime.now() - self.created_at
@@ -29,7 +30,7 @@ class SessionsStorage:
 
     def create(self, session_id: Optional[str] = None, proxy: Optional[dict] = None,
                force_new: Optional[bool] = False, tabs: bool = False,
-               tab: Optional[str] = None) -> Tuple[Session, bool]:
+               tab: Optional[str] = None, main_world: bool = False) -> Tuple[Session, bool]:
         """create creates new instance of the browser if necessary,
         assign defined (or newly generated) session_id to the instance
         and returns the session object. If a new session has been created
@@ -51,11 +52,11 @@ class SessionsStorage:
         if tab:
             browser = TabBrowser(proxy, host=self.host(tab))
         elif tabs:
-            browser = TabBrowser(proxy)
+            browser = TabBrowser(proxy, main_world=main_world)
         else:
-            browser = Browser(proxy)
+            browser = Browser(proxy, main_world=main_world)
         created_at = datetime.now()
-        session = Session(session_id, browser, created_at, proxy, bool(tabs), tab)
+        session = Session(session_id, browser, created_at, proxy, bool(tabs), tab, browser.main_world)
 
         self.sessions[session_id] = session
 
@@ -96,7 +97,8 @@ class SessionsStorage:
         if ttl is not None and session.lifetime() > ttl:
             logging.debug(f'session\'s lifetime has expired, so the session is recreated (session_id={session_id})')
             tab = session.tab_of if session.tab_of and self.exists(session.tab_of) else None
-            return self.create(session_id, proxy=session.proxy, force_new=True, tabs=session.tabs, tab=tab)
+            return self.create(session_id, proxy=session.proxy, force_new=True, tabs=session.tabs, tab=tab,
+                               main_world=session.main_world)
 
         return session, False
 

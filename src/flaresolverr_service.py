@@ -198,7 +198,8 @@ def _cmd_request_post(req: V1RequestBase) -> V1ResponseBase:
 
 
 # A widget of its own per token, so one page gives any number of them (~6 s each instead of a
-# page load and a solve). "mw:" runs it in the page's world, where window.turnstile lives.
+# page load and a solve). "mw:" runs it in the page's world, where window.turnstile lives: only a
+# session created with "main_world" launches its browser with main_world_eval.
 TURNSTILE_READY_JS = "mw:() => Boolean(window.turnstile && window.turnstile.render)"
 TURNSTILE_RENDER_JS = """mw:async ([siteKey, timeoutMs]) => {
     const holder = document.createElement("div");
@@ -226,6 +227,8 @@ def _cmd_request_turnstile(req: V1RequestBase) -> V1ResponseBase:
     if not (req.session and req.url and req.sitekey):
         raise Exception("Request parameters 'session', 'url' and 'sitekey' are mandatory in 'request.turnstile'.")
     session, _ = SESSIONS_STORAGE.get(req.session)
+    if not session.browser.main_world:
+        raise Exception(f"The session {req.session} can't render Turnstile: create it with \"main_world\": true.")
     timeout = int(req.maxTimeout) / 1000
     deadline = Deadline(timeout)
 
@@ -261,7 +264,7 @@ def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     logging.debug("Creating new session...")
 
     session, fresh = SESSIONS_STORAGE.create(session_id=req.session, proxy=req.proxy,
-                                             tabs=bool(req.tabs), tab=req.tab)
+                                             tabs=bool(req.tabs), tab=req.tab, main_world=bool(req.main_world))
     session_id = session.session_id
 
     if not fresh:

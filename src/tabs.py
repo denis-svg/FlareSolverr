@@ -120,10 +120,11 @@ class _TabKeys(XKeys):
 class TabBrowser(Browser):
     """A tabs session (host None) or a tab of one (host the tabs session's browser)."""
 
-    def __init__(self, proxy: Optional[dict] = None, host: Optional["TabBrowser"] = None):
+    def __init__(self, proxy: Optional[dict] = None, host: Optional["TabBrowser"] = None, main_world: bool = False):
         self.host = host
         self.server: Optional[_Server] = None
-        super().__init__(proxy)
+        # a tab runs in its host's browser, launched with the host's options
+        super().__init__(proxy, host.main_world if host else main_world)
 
     def _start_server(self):
         if os.name == 'nt':
