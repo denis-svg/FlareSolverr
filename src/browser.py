@@ -1,0 +1,237 @@
+import logging
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+from collections import defaultdict
+from concurrent.futures import Future
+from typing import Callable, Optional
+from urllib.parse import unquote, urlparse
+
+from camoufox.sync_api import Camoufox
+from playwright.sync_api import Error as PlaywrightError
+
+import utils
+
+BROWSER_START_TIMEOUT = 180
+_INPUT_LOCKS = defaultdict(threading.Lock)
+
+
+class Display:
+    """A private Xvfb screen: keyboard focus is per display, so browsers solving at once
+    on a shared one would steal each other's key presses."""
+
+    def __init__(self):
+        read_fd, write_fd = os.pipe()
+        self.proc = subprocess.Popen(
+            ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1920x1080x24", "-nolisten", "tcp"],
+            pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(write_fd)
+        with os.fdopen(read_fd) as f:
+            number = f.readline().strip()
+        if not number:
+            self.proc.kill()
+            raise Exception("Xvfb did not start.")
+        self.name = f":{number}"
+
+    def stop(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+class XKeys:
+    """Real key presses through XTEST. Playwright's synthetic keys never reach the
+    Cloudflare checkbox: it sits in a cross-origin iframe inside a closed shadow root."""
+
+    def __init__(self, display: str):
+        self.env = {**os.environ, "DISPLAY": display}
+
+    def _xdotool(self, *args, check=True) -> str:
+        return subprocess.run(["xdotool", *args], env=self.env, capture_output=True, text=True,
+                              timeout=10, check=check).stdout
+
+    def focus(self, page):
+        for window_class in ("camoufox", "firefox"):
+            ids = self._xdotool("search", "--onlyvisible", "--class", window_class, check=False).split()
+            if ids:
+                # --sync waits for a window manager that Xvfb does not have
+                self._xdotool("windowfocus", ids[-1])
+                return
+        raise Exception(f"Browser window not found on display {self.env['DISPLAY']}.")
+
+    def key(self, name: str):
+        self._xdotool("key", "--delay", "120", name)
+
+
+class WinKeys:
+    """Real key presses through SendInput, for running on Windows with a visible window."""
+    VK = {"Tab": (0x09, 0x0F), "space": (0x20, 0x39)}
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class KeyInput(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class _Union(ctypes.Union):
+            _fields_ = [("ki", KeyInput), ("pad", ctypes.c_byte * 32)]
+
+        class Input(ctypes.Structure):
+            _anonymous_ = ("u",)
+            _fields_ = [("type", wintypes.DWORD), ("u", _Union)]
+
+        self._ctypes, self._key_input, self._input = ctypes, KeyInput, Input
+        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    def focus(self, page):
+        page.bring_to_front()
+        time.sleep(0.6)
+
+    def key(self, name: str):
+        vk, scan = self.VK[name]
+        for flags in (0, 2):
+            event = self._input(type=1)
+            event.ki = self._key_input(vk, scan, flags, 0, 0)
+            self._user32.SendInput(1, self._ctypes.byref(event), self._ctypes.sizeof(event))
+            if flags == 0:
+                time.sleep(0.09)
+
+
+def playwright_proxy(proxy: Optional[dict]) -> Optional[dict]:
+    if not proxy or not proxy.get('url'):
+        return None
+    url = urlparse(proxy['url'])
+    server = f"{url.scheme}://{url.hostname}" + (f":{url.port}" if url.port else "")
+    res = {"server": server}
+    username = proxy.get('username') or (unquote(url.username) if url.username else None)
+    password = proxy.get('password') or (unquote(url.password) if url.password else None)
+    if username:
+        res["username"] = username
+        res["password"] = password or ""
+    return res
+
+
+def _url_pattern(pattern: str) -> re.Pattern:
+    # same wildcard syntax as CDP's Network.setBlockedURLs, which the Chrome build used
+    return re.compile(".*".join(re.escape(part) for part in pattern.split("*")))
+
+
+class Browser:
+    """One Camoufox on its own thread: Playwright's sync API only works on the thread that
+    started it, and waitress serves each request on whichever thread is free."""
+
+    def __init__(self, proxy: Optional[dict] = None):
+        self.proxy = proxy
+        self.display: Optional[Display] = None
+        self.page = None
+        self.keys = None
+        self.input_lock = None
+        self.user_agent = None
+        self._blocked = []
+        self._routed = False
+        self._jobs = queue.Queue()
+        self._abandoned = False
+        started = Future()
+        self._thread = threading.Thread(target=self._run, args=(started,), daemon=True, name="camoufox")
+        self._thread.start()
+        try:
+            started.result(timeout=BROWSER_START_TIMEOUT)
+        except Exception:
+            self._abandoned = True
+            raise
+
+    def _launch_options(self) -> dict:
+        options = {"headless": False, "humanize": True, "geoip": utils.get_config_geoip(),
+                   "env": dict(os.environ)}
+        proxy = playwright_proxy(self.proxy)
+        if proxy:
+            logging.debug("Using browser proxy: %s", proxy["server"])
+            options["proxy"] = proxy
+        # geoip would take the language from the proxy's country, and Cloudflare then titles
+        # its challenge "Even geduld..." instead of "Just a moment..." (CHALLENGE_TITLES)
+        language = os.environ.get('LANG', '').split('.')[0]
+        options["locale"] = language.replace('_', '-') if language not in ("", "C", "POSIX") else "en-US"
+        if self.display:
+            options["virtual_display"] = self.display.name
+        return options
+
+    def _run(self, started: Future):
+        try:
+            if os.name == 'nt':
+                self.keys, lock_key = WinKeys(), "desktop"
+            else:
+                if utils.get_config_headless():
+                    self.display = Display()
+                display = self.display.name if self.display else os.environ.get("DISPLAY", "")
+                self.keys, lock_key = XKeys(display), display
+            self.input_lock = _INPUT_LOCKS[lock_key]
+            with Camoufox(**self._launch_options()) as browser:
+                self.page = browser.new_page()
+                self.user_agent = self._read_user_agent()
+                started.set_result(None)
+                if not self._abandoned:
+                    self._serve()
+        except Exception as e:
+            if not started.done():
+                started.set_exception(e)
+            else:
+                logging.error("Browser thread failed: %s", e)
+        finally:
+            if self.display:
+                self.display.stop()
+
+    def _read_user_agent(self) -> str:
+        # a new page is still on its first navigation for a moment
+        for _ in range(20):
+            try:
+                return self.page.evaluate("navigator.userAgent")
+            except PlaywrightError:
+                time.sleep(0.25)
+        return self.page.evaluate("navigator.userAgent")
+
+    def _serve(self):
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            fn, future = job
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(fn(self))
+            except BaseException as e:
+                future.set_exception(e)
+
+    def call(self, fn: Callable[["Browser"], object], timeout: float):
+        if not self._thread.is_alive():
+            raise Exception("The browser is no longer running.")
+        future = Future()
+        self._jobs.put((fn, future))
+        return future.result(timeout=timeout)
+
+    def close(self):
+        self._jobs.put(None)
+        self._thread.join(timeout=30)
+
+    def block(self, patterns: list):
+        """Abort requests to these URL patterns; an empty list lifts a reused session's block."""
+        self._blocked = [_url_pattern(p) for p in patterns]
+        if self._blocked and not self._routed:
+            self.page.route("**/*", self._route)
+            self._routed = True
+        elif not self._blocked and self._routed:
+            self.page.unroute("**/*", self._route)
+            self._routed = False
+
+    def _route(self, route):
+        if any(p.fullmatch(route.request.url) for p in self._blocked):
+            route.abort()
+        else:
+            route.continue_()

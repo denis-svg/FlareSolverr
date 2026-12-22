@@ -1,3 +1,4 @@
+import base64
 import logging
 import platform
 import sys
@@ -5,19 +6,13 @@ import time
 from datetime import timedelta
 from html import escape
 from random import uniform
+from typing import Callable, Optional
 from urllib.parse import unquote, quote
 
-from func_timeout import FunctionTimedOut, func_timeout
-from selenium.common import TimeoutException
-from selenium.webdriver.chrome.webdriver import WebDriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.expected_conditions import (
-    presence_of_element_located, staleness_of, title_is)
-from selenium.webdriver.common.action_chains import ActionChains
-from selenium.webdriver.support.wait import WebDriverWait
+from playwright.sync_api import Error as PlaywrightError
 
 import utils
+from browser import Browser
 from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   ChallengeResolutionT, HealthResponse, IndexResponse,
                   V1RequestBase, V1ResponseBase)
@@ -55,26 +50,41 @@ TURNSTILE_SELECTORS = [
 ]
 
 TURNSTILE_WAIT_TIMEOUT = 10
+# the widget is not pressable for a while after the page loads; earlier presses are lost
+FIRST_PRESS_DELAY = 10
+# after an accepted press Cloudflare shows "Verifying..." for a few seconds; a second press then undoes it
+PRESS_SETTLE_TIMEOUT = 20
+# a job past its deadline is still inside a Playwright call; give it time to come back
+CALL_GRACE = 30
 SESSIONS_STORAGE = SessionsStorage()
+
+
+class Deadline:
+    def __init__(self, seconds: float):
+        self.at = time.monotonic() + seconds
+
+    def left(self) -> float:
+        return self.at - time.monotonic()
+
+    def check(self):
+        if self.left() <= 0:
+            raise TimeoutError()
+
+    def ms(self) -> float:
+        return max(self.left(), 0.001) * 1000
 
 
 def test_browser_installation():
     logging.info("Testing web browser installation...")
     logging.info("Platform: " + platform.platform())
 
-    chrome_exe_path = utils.get_chrome_exe_path()
-    if chrome_exe_path is None:
-        logging.error("Chrome / Chromium web browser not installed!")
+    try:
+        camoufox_path = utils.get_camoufox_path()
+    except Exception as e:
+        logging.error("Camoufox web browser not installed! Run 'python -m camoufox fetch'. " + str(e))
         sys.exit(1)
-    else:
-        logging.info("Chrome / Chromium path: " + chrome_exe_path)
-
-    chrome_major_version = utils.get_chrome_major_version()
-    if chrome_major_version == '':
-        logging.error("Chrome / Chromium version not detected!")
-        sys.exit(1)
-    else:
-        logging.info("Chrome / Chromium major version: " + chrome_major_version)
+    logging.info("Camoufox path: " + camoufox_path)
+    logging.info("Camoufox version: " + utils.get_camoufox_version())
 
     logging.info("Launching web browser...")
     user_agent = utils.get_user_agent()
@@ -229,7 +239,7 @@ def _cmd_sessions_destroy(req: V1RequestBase) -> V1ResponseBase:
 
 def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
     timeout = int(req.maxTimeout) / 1000
-    driver = None
+    browser = None
     try:
         if req.session:
             session_id = req.session
@@ -242,118 +252,207 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
                 logging.debug(f"existing session is used to perform the request (session_id={session_id}, "
                               f"lifetime={str(session.lifetime())}, ttl={str(ttl)})")
 
-            driver = session.driver
+            browser = session.browser
         else:
-            driver = utils.get_webdriver(req.proxy)
-            logging.debug('New instance of webdriver has been created to perform the request')
-        return func_timeout(timeout, _evil_logic, (req, driver, method))
-    except FunctionTimedOut:
+            browser = Browser(req.proxy)
+            logging.debug('New instance of the browser has been created to perform the request')
+        deadline = Deadline(timeout)
+        try:
+            return browser.call(lambda b: _evil_logic(req, b, method, deadline), timeout + CALL_GRACE)
+        except PlaywrightError:
+            if deadline.left() <= 0:
+                raise TimeoutError()
+            raise
+    except TimeoutError:
         raise Exception(f'Error solving the challenge. Timeout after {timeout} seconds.')
     except Exception as e:
         raise Exception('Error solving the challenge. ' + str(e).replace('\n', '\\n'))
     finally:
-        if not req.session and driver is not None:
-            if utils.PLATFORM_VERSION == "nt":
-                driver.close()
-            driver.quit()
-            logging.debug('A used instance of webdriver has been destroyed')
+        if not req.session and browser is not None:
+            browser.close()
+            logging.debug('A used instance of the browser has been destroyed')
 
 
-def click_verify(driver: WebDriver, num_tabs: int = 1):
+def _transient(page, fn: Callable, default=None):
+    """fn's value, or default while the page is navigating: Cloudflare reloads the
+    challenge page on its own, and every call into the old document then fails."""
     try:
-        logging.debug("Try to find the Cloudflare verify checkbox...")
-        actions = ActionChains(driver)
-        actions.pause(5 + uniform(0.1, 0.5))
+        return fn()
+    except PlaywrightError:
+        if page.is_closed():
+            raise
+        return default
+
+
+def _wait(deadline: Deadline, condition: Callable[[], bool], timeout: float) -> bool:
+    end = min(time.monotonic() + timeout, deadline.at)
+    while True:
+        if condition():
+            return True
+        if time.monotonic() >= end:
+            deadline.check()
+            return False
+        time.sleep(0.2)
+
+
+def _sleep(deadline: Deadline, seconds: float):
+    time.sleep(max(min(seconds, deadline.left()), 0))
+    deadline.check()
+
+
+def _title(page) -> Optional[str]:
+    return _transient(page, page.title)
+
+
+def _has(page, selector: str) -> Optional[bool]:
+    """None while the page reloads: neither present nor gone."""
+    return _transient(page, lambda: page.locator(selector).count() > 0)
+
+
+def _challenge_gone(page) -> bool:
+    title = _title(page)
+    if title is None or title in CHALLENGE_TITLES:
+        return False
+    return all(_has(page, selector) is False for selector in CHALLENGE_SELECTORS)
+
+
+def _html_handle(page):
+    return _transient(page, lambda: page.evaluate_handle("document.documentElement"))
+
+
+def _is_stale(page, handle) -> bool:
+    if handle is None:
+        return True
+    return _transient(page, lambda: not handle.evaluate("e => e.isConnected"), True)
+
+
+def _reset_focus(page) -> bool:
+    return _transient(page, lambda: page.evaluate("""() => {
+        let old = document.getElementById('__focus_helper');
+        if (old) old.remove();
+
+        let el = document.createElement('button');
+        el.id = '__focus_helper';
+        el.style.position = 'fixed';
+        el.style.top = '0';
+        el.style.left = '0';
+        el.style.opacity = '0.01';
+        el.style.pointerEvents = 'none';
+        document.body.prepend(el);
+        el.focus();
+        return document.activeElement === el;
+    }"""), False)
+
+
+def click_verify(browser: Browser, deadline: Deadline, num_tabs: int = 1, not_before: float = 0,
+                 done: Optional[Callable[[], bool]] = None):
+    page = browser.page
+    logging.debug("Try to find the Cloudflare verify checkbox...")
+    _sleep(deadline, max(5 + uniform(0.1, 0.5), not_before - time.monotonic()))
+    with browser.input_lock:
+        if not _reset_focus(page):
+            logging.debug("The page is reloading, the press waits for the next attempt.")
+            return
+        browser.keys.focus(page)
         for _ in range(num_tabs):
-            actions.send_keys(Keys.TAB).pause(0.1 + uniform(0.02, 0.1))
-        actions.pause(1 + uniform(0.1, 0.5))
-        actions.send_keys(Keys.SPACE).perform()
-        
-        logging.debug(f"Cloudflare verify checkbox clicked after {num_tabs} tabs!")
-    except Exception:
-        logging.debug("Cloudflare verify checkbox not found on the page.")
-    finally:
-        driver.switch_to.default_content()
+            browser.keys.key("Tab")
+            time.sleep(0.1 + uniform(0.02, 0.1))
+        time.sleep(0.35 + uniform(0.05, 0.2))
+        browser.keys.key("space")
+    logging.debug(f"Cloudflare verify checkbox pressed after {num_tabs} tabs!")
 
-    try:
-        logging.debug("Try to find the Cloudflare 'Verify you are human' button...")
-        button = driver.find_element(
-            by=By.XPATH,
-            value="//input[@type='button' and @value='Verify you are human']",
-        )
-        if button:
-            actions = ActionChains(driver)
-            actions.move_to_element_with_offset(button, 5, 7)
-            actions.click(button)
-            actions.perform()
+    button = page.locator("xpath=//input[@type='button' and @value='Verify you are human']")
+    if _transient(page, button.count, 0):
+        if _transient(page, lambda: button.first.click(timeout=2000) or True, False):
             logging.debug("The Cloudflare 'Verify you are human' button found and clicked!")
-    except Exception:
+    else:
         logging.debug("The Cloudflare 'Verify you are human' button not found on the page.")
 
-    time.sleep(2)
+    if _wait(deadline, done or (lambda: _challenge_gone(page)), PRESS_SETTLE_TIMEOUT):
+        logging.debug("The press was accepted.")
 
-def _get_turnstile_token(driver: WebDriver, tabs: int):
-    token_input = driver.find_element(By.CSS_SELECTOR, "input[name='cf-turnstile-response']")
-    current_value = token_input.get_attribute("value")
+
+def _turnstile_value(page) -> Optional[str]:
+    token_input = page.locator(TURNSTILE_SELECTORS[0]).first
+    return _transient(page, lambda: token_input.input_value(timeout=1000))
+
+
+def _get_turnstile_token(browser: Browser, deadline: Deadline, tabs: int, not_before: float):
+    page = browser.page
+    current_value = _turnstile_value(page)
     # widget solved before we got here, it won't change again
     if current_value:
         logging.warning(f"Turnstile token already present before the first click, returning it: {current_value}")
         return current_value
     while True:
-        click_verify(driver, num_tabs=tabs)
-        turnstile_token = token_input.get_attribute("value")
+        click_verify(browser, deadline, num_tabs=tabs, not_before=not_before,
+                     done=lambda: bool(_turnstile_value(page)))
+        turnstile_token = _turnstile_value(page)
         if turnstile_token:
             if turnstile_token != current_value:
                 logging.info(f"Turnstile token: {turnstile_token}")
                 return turnstile_token
-        logging.debug(f"Failed to extract token possibly click failed")        
+        logging.debug(f"Failed to extract token possibly click failed")
+        _sleep(deadline, 1)
 
-        # reset focus
-        driver.execute_script("""
-            let old = document.getElementById('__focus_helper');
-            if (old) old.remove();
 
-            let el = document.createElement('button');
-            el.id = '__focus_helper';
-            el.style.position = 'fixed';
-            el.style.top = '0';
-            el.style.left = '0';
-            el.style.opacity = '0.01';
-            el.style.pointerEvents = 'none';
-            document.body.prepend(el);
-            el.focus();
-        """)
-        time.sleep(1)
-
-def _resolve_turnstile_captcha(req: V1RequestBase, driver: WebDriver):
+def _resolve_turnstile_captcha(req: V1RequestBase, browser: Browser, deadline: Deadline):
+    page = browser.page
     turnstile_token = None
     if req.tabs_till_verify is not None:
         logging.debug(f'Navigating to... {req.url} in order to pass the turnstile challenge')
         # same "#/" url in a reused session doesn't reload, old token stays
-        driver.get("about:blank")
-        driver.get(req.url)
+        page.goto("about:blank")
+        page.goto(req.url)
+        loaded_at = time.monotonic()
 
         # single-page apps render the widget after load
-        turnstile_challenge_found = False
-        try:
-            WebDriverWait(driver, TURNSTILE_WAIT_TIMEOUT).until(
-                lambda d: any(d.find_elements(By.CSS_SELECTOR, s) for s in TURNSTILE_SELECTORS))
-            turnstile_challenge_found = True
-            logging.info("Turnstile challenge detected")
-        except TimeoutException:
-            pass
+        turnstile_challenge_found = _wait(
+            deadline, lambda: any(_has(page, s) for s in TURNSTILE_SELECTORS), TURNSTILE_WAIT_TIMEOUT)
         if turnstile_challenge_found:
-            turnstile_token = _get_turnstile_token(driver=driver, tabs=req.tabs_till_verify)
+            logging.info("Turnstile challenge detected")
+            turnstile_token = _get_turnstile_token(browser, deadline, req.tabs_till_verify,
+                                                   loaded_at + FIRST_PRESS_DELAY)
         else:
             logging.debug(f'Turnstile challenge not found')
     return turnstile_token
 
-def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> ChallengeResolutionT:
+
+def _to_playwright_cookie(cookie: dict, url: str) -> dict:
+    res = {"name": cookie['name'], "value": cookie['value']}
+    if cookie.get('domain'):
+        res["domain"] = cookie['domain']
+        res["path"] = cookie.get('path', '/')
+    else:
+        res["url"] = url
+    for key in ("secure", "httpOnly"):
+        if key in cookie:
+            res[key] = cookie[key]
+    if cookie.get('expiry'):
+        res["expires"] = cookie['expiry']
+    if cookie.get('sameSite') in ("Strict", "Lax", "None"):
+        res["sameSite"] = cookie['sameSite']
+    return res
+
+
+def _to_selenium_cookie(cookie: dict) -> dict:
+    # callers were written against Selenium's get_cookies(): keep its keys
+    res = {"name": cookie['name'], "value": cookie['value'], "domain": cookie['domain'],
+           "path": cookie['path'], "secure": cookie['secure'], "httpOnly": cookie['httpOnly'],
+           "sameSite": cookie['sameSite']}
+    if cookie['expires'] > 0:
+        res["expiry"] = int(cookie['expires'])
+    return res
+
+
+def _evil_logic(req: V1RequestBase, browser: Browser, method: str, deadline: Deadline) -> ChallengeResolutionT:
+    page = browser.page
+    page.set_default_timeout(deadline.ms())
     res = ChallengeResolutionT({})
     res.status = STATUS_OK
     res.message = ""
 
-    # optionally block resources like images/css/fonts using CDP
+    # optionally block resources like images/css/fonts
     disable_media = utils.get_config_disable_media()
     if req.disableMedia is not None:
         disable_media = req.disableMedia
@@ -373,43 +472,42 @@ def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> Challenge
             "*.WOFF", "*.WOFF2", "*.TTF", "*.OTF", "*.EOT"
         ]
     # set even when empty: a reused session keeps the previous request's list otherwise
-    try:
-        logging.debug("Network.setBlockedURLs: %s", block_urls)
-        driver.execute_cdp_cmd("Network.enable", {})
-        driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": block_urls})
-    except Exception:
-        # if CDP commands are not available or fail, ignore and continue
-        logging.debug("Network.setBlockedURLs failed or unsupported on this webdriver")
+    logging.debug("Blocked URL patterns: %s", block_urls)
+    browser.block(block_urls)
 
     # navigate to the page
     logging.debug(f"Navigating to... {req.url}")
     turnstile_token = None
 
     if method == "POST":
-        _post_request(req, driver)
+        _post_request(req, page)
     else:
         if req.tabs_till_verify is None:
-            driver.get(req.url)
+            page.goto(req.url)
         else:
-            turnstile_token = _resolve_turnstile_captcha(req, driver)
+            turnstile_token = _resolve_turnstile_captcha(req, browser, deadline)
 
     # set cookies if required
     if req.cookies is not None and len(req.cookies) > 0:
         logging.debug(f'Setting cookies...')
         for cookie in req.cookies:
-            driver.delete_cookie(cookie['name'])
-            driver.add_cookie(cookie)
+            page.context.clear_cookies(name=cookie['name'])
+            page.context.add_cookies([_to_playwright_cookie(cookie, page.url)])
         # reload the page
         if method == 'POST':
-            _post_request(req, driver)
+            _post_request(req, page)
         else:
-            driver.get(req.url)
+            page.goto(req.url)
+    loaded_at = time.monotonic()
 
     # wait for the page
     if utils.get_config_log_html():
-        logging.debug(f"Response HTML:\n{driver.page_source}")
-    html_element = driver.find_element(By.TAG_NAME, "html")
-    page_title = driver.title
+        logging.debug(f"Response HTML:\n{_transient(page, page.content)}")
+    html_element = _html_handle(page)
+    page_title = _title(page)
+    while page_title is None:
+        _sleep(deadline, 0.25)
+        page_title = _title(page)
 
     # find access denied titles
     for title in ACCESS_DENIED_TITLES:
@@ -418,8 +516,7 @@ def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> Challenge
                             'Probably your IP is banned for this site, check in your web browser.')
     # find access denied selectors
     for selector in ACCESS_DENIED_SELECTORS:
-        found_elements = driver.find_elements(By.CSS_SELECTOR, selector)
-        if len(found_elements) > 0:
+        if _has(page, selector):
             raise Exception('Cloudflare has blocked this request. '
                             'Probably your IP is banned for this site, check in your web browser.')
 
@@ -433,8 +530,7 @@ def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> Challenge
     if not challenge_found:
         # find challenge by selectors
         for selector in CHALLENGE_SELECTORS:
-            found_elements = driver.find_elements(By.CSS_SELECTOR, selector)
-            if len(found_elements) > 0:
+            if _has(page, selector):
                 challenge_found = True
                 logging.info("Challenge detected. Selector found: " + selector)
                 break
@@ -443,37 +539,41 @@ def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> Challenge
     attempt = 0
     if challenge_found:
         while True:
-            try:
-                attempt = attempt + 1
-                # wait until the title changes
-                for title in CHALLENGE_TITLES:
-                    logging.debug("Waiting for title (attempt " + str(attempt) + "): " + title)
-                    WebDriverWait(driver, browser_wait_timeout).until_not(title_is(title))
+            attempt = attempt + 1
+            # wait until the title changes
+            gone = True
+            for title in CHALLENGE_TITLES:
+                logging.debug("Waiting for title (attempt " + str(attempt) + "): " + title)
+                if not _wait(deadline, lambda: _title(page) not in (title, None), browser_wait_timeout):
+                    gone = False
+                    break
 
-                # then wait until all the selectors disappear
+            # then wait until all the selectors disappear
+            if gone:
                 for selector in CHALLENGE_SELECTORS:
                     logging.debug("Waiting for selector (attempt " + str(attempt) + "): " + selector)
-                    WebDriverWait(driver, browser_wait_timeout).until_not(
-                        presence_of_element_located((By.CSS_SELECTOR, selector)))
+                    if not _wait(deadline, lambda: _has(page, selector) is False, browser_wait_timeout):
+                        gone = False
+                        break
 
-                # all elements not found
+            # all elements not found
+            if gone:
                 break
 
-            except TimeoutException:
-                logging.debug("Timeout waiting for selector")
+            logging.debug("Timeout waiting for selector")
 
-                click_verify(driver)
+            click_verify(browser, deadline, not_before=loaded_at + FIRST_PRESS_DELAY)
 
-                # update the html (cloudflare reloads the page every 5 s)
-                html_element = driver.find_element(By.TAG_NAME, "html")
+            # update the html (cloudflare reloads the page every 5 s)
+            html_element = _html_handle(page)
 
         # waits until cloudflare redirection ends
         logging.debug("Waiting for redirect")
-        # noinspection PyBroadException
-        try:
-            WebDriverWait(driver, browser_wait_timeout).until(staleness_of(html_element))
-        except Exception:
+        if not _wait(deadline, lambda: _is_stale(page, html_element), browser_wait_timeout):
             logging.debug("Timeout waiting for redirect")
+        # the page behind the challenge is still parsing: its content would stop mid-<head>
+        while _transient(page, lambda: page.wait_for_load_state("load", timeout=deadline.ms()) or True) is None:
+            deadline.check()
 
         logging.info("Challenge solved!")
         res.message = "Challenge solved!"
@@ -482,31 +582,35 @@ def _evil_logic(req: V1RequestBase, driver: WebDriver, method: str) -> Challenge
         res.message = "Challenge not detected!"
 
     challenge_res = ChallengeResolutionResultT({})
-    challenge_res.url = driver.current_url
-    challenge_res.status = 200  # todo: fix, selenium not provides this info
-    challenge_res.userAgent = utils.get_user_agent(driver)
+    challenge_res.url = page.url
+    challenge_res.status = 200  # todo: fix, the solve may span several navigations
+    challenge_res.userAgent = browser.user_agent
     challenge_res.turnstile_token = turnstile_token
 
     if not req.returnOnlyCookies:
-        challenge_res.headers = {}  # todo: fix, selenium not provides this info
+        challenge_res.headers = {}  # todo: fix, the solve may span several navigations
 
         if req.waitInSeconds and req.waitInSeconds > 0:
             logging.info("Waiting " + str(req.waitInSeconds) + " seconds before returning the response...")
             time.sleep(req.waitInSeconds)
 
-        challenge_res.response = driver.page_source
+        content = _transient(page, page.content)
+        while content is None:
+            _sleep(deadline, 0.25)
+            content = _transient(page, page.content)
+        challenge_res.response = content
 
     if req.returnScreenshot:
-        challenge_res.screenshot = driver.get_screenshot_as_base64()
+        challenge_res.screenshot = base64.b64encode(page.screenshot()).decode()
 
     # Get cookies after all waits to capture cookies set during JavaScript execution
-    challenge_res.cookies = driver.get_cookies()
+    challenge_res.cookies = [_to_selenium_cookie(c) for c in page.context.cookies(page.url)]
 
     res.result = challenge_res
     return res
 
 
-def _post_request(req: V1RequestBase, driver: WebDriver):
+def _post_request(req: V1RequestBase, page):
     post_form = f'<form id="hackForm" action="{req.url}" method="POST">'
     query_string = req.postData if req.postData and req.postData[0] != '?' else req.postData[1:] if req.postData else ''
     pairs = query_string.split('&')
@@ -536,4 +640,6 @@ def _post_request(req: V1RequestBase, driver: WebDriver):
             <script>document.getElementById('hackForm').submit();</script>
         </body>
         </html>"""
-    driver.get("data:text/html;charset=utf-8,{html_content}".format(html_content=html_content))
+    # the data: page submits itself at once; wait for the form's navigation, not the data: page
+    with page.expect_navigation(url=lambda u: not u.startswith("data:")):
+        page.goto("data:text/html;charset=utf-8," + quote(html_content))

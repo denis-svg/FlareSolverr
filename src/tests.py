@@ -47,7 +47,7 @@ class TestFlareSolverr(unittest.TestCase):
         body = IndexResponse(res.json)
         self.assertEqual("FlareSolverr is ready!", body.msg)
         self.assertEqual(utils.get_flaresolverr_version(), body.version)
-        self.assertIn("Chrome/", body.userAgent)
+        self.assertIn("Firefox/", body.userAgent)
 
     def test_health_endpoint(self):
         res = self.app.get('/health')
@@ -90,7 +90,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Google</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
     def test_v1_endpoint_request_get_disable_resources(self):
         res = self.app.post_json("/v1", {
@@ -113,7 +113,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Google</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
     def test_v1_endpoint_request_get_cloudflare_js_1(self):
         res = self.app.post_json('/v1', {
@@ -135,7 +135,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>nowSecure</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
         cf_cookie = _find_obj_by_key("name", "cf_clearance", solution.cookies)
         self.assertIsNotNone(cf_cookie, "Cloudflare cookie not found")
@@ -161,7 +161,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>harry - idope torrent search</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
         cf_cookie = _find_obj_by_key("name", "cf_clearance", solution.cookies)
         self.assertIsNotNone(cf_cookie, "Cloudflare cookie not found")
@@ -187,7 +187,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Литрес", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
         cf_cookie = _find_obj_by_key("name", "__ddg1_", solution.cookies)
         self.assertIsNotNone(cf_cookie, "DDOS-Guard cookie not found")
@@ -213,7 +213,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Rental Apartments Amsterdam</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
         cf_cookie = _find_obj_by_key("name", "fl_pass_v2_b", solution.cookies)
         self.assertIsNotNone(cf_cookie, "Fairlane cookie not found")
@@ -239,7 +239,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>MuziekFabriek : Aanmelden</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
         cf_cookie = _find_obj_by_key("name", "ct_anti_ddos_key", solution.cookies)
         self.assertIsNotNone(cf_cookie, "Custom Cloudflare cookie not found")
@@ -292,7 +292,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Google</title>", solution.response)
         self.assertGreater(len(solution.cookies), 1)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
         user_cookie1 = _find_obj_by_key("name", "testcookie1", solution.cookies)
         self.assertIsNotNone(user_cookie1, "User cookie 1 not found")
@@ -323,7 +323,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIsNone(solution.headers)
         self.assertIsNone(solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
     def test_v1_endpoint_request_get_proxy_http_param(self):
         """
@@ -356,7 +356,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Google</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
     def test_v1_endpoint_request_get_proxy_http_param_with_credentials(self):
         """
@@ -392,7 +392,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Google</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
     def test_v1_endpoint_request_get_proxy_socks_param(self):
         """
@@ -424,7 +424,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>Google</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
     def test_v1_endpoint_request_get_proxy_wrong_param(self):
         res = self.app.post_json('/v1', {
@@ -503,7 +503,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn('"form": {\n    "param1": "value1", \n    "param2": "value2"\n  }', solution.response)
         self.assertEqual(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
     def test_v1_endpoint_request_post_cloudflare(self):
         res = self.app.post_json('/v1', {
@@ -526,7 +526,7 @@ class TestFlareSolverr(unittest.TestCase):
         self.assertIs(len(solution.headers), 0)
         self.assertIn("<title>405 Not Allowed</title>", solution.response)
         self.assertGreater(len(solution.cookies), 0)
-        self.assertIn("Chrome/", solution.userAgent)
+        self.assertIn("Firefox/", solution.userAgent)
 
         cf_cookie = _find_obj_by_key("name", "cf_clearance", solution.cookies)
         self.assertIsNotNone(cf_cookie, "Cloudflare cookie not found")
