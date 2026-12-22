@@ -155,7 +155,7 @@ class Browser:
         # No uBlock Origin: its filter lists held ~1 GB per browser, two solves no longer fit
         # in a 3Gi sidecar (kernel OOM, exit 137 on NC 12-22).
         options = {"headless": False, "humanize": True, "geoip": utils.get_config_geoip(),
-                   "os": CAMOUFOX_OS, "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
+                   "os": CAMOUFOX_OS, "main_world_eval": True, "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
         proxy = playwright_proxy(self.proxy)
         if proxy:
             logging.debug("Using browser proxy: %s", proxy["server"])

@@ -153,6 +153,8 @@ def _controller_v1_handler(req: V1RequestBase) -> V1ResponseBase:
         res = _cmd_request_get(req)
     elif req.cmd == 'request.post':
         res = _cmd_request_post(req)
+    elif req.cmd == 'request.turnstile':
+        res = _cmd_request_turnstile(req)
     else:
         raise Exception(f"Request parameter 'cmd' = '{req.cmd}' is invalid.")
 
@@ -192,6 +194,66 @@ def _cmd_request_post(req: V1RequestBase) -> V1ResponseBase:
     res.status = challenge_res.status
     res.message = challenge_res.message
     res.solution = challenge_res.result
+    return res
+
+
+# A widget of its own per token, so one page gives any number of them (~6 s each instead of a
+# page load and a solve). "mw:" runs it in the page's world, where window.turnstile lives.
+TURNSTILE_READY_JS = "mw:() => Boolean(window.turnstile && window.turnstile.render)"
+TURNSTILE_RENDER_JS = """mw:async ([siteKey, timeoutMs]) => {
+    const holder = document.createElement("div");
+    document.body.appendChild(holder);
+    let widgetId = null;
+    try {
+        return await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("turnstile timeout")), timeoutMs);
+            widgetId = window.turnstile.render(holder, {
+                sitekey: siteKey,
+                appearance: "interaction-only",
+                callback: (token) => { clearTimeout(timer); resolve(token); },
+                "error-callback": (code) => { clearTimeout(timer); reject(new Error("turnstile error " + code)); },
+            });
+        });
+    } finally {
+        if (widgetId !== null) window.turnstile.remove(widgetId);
+        holder.remove();
+    }
+}"""
+
+
+def _cmd_request_turnstile(req: V1RequestBase) -> V1ResponseBase:
+    """A new Turnstile token from the session's page, opening `url` only when the page is elsewhere."""
+    if not (req.session and req.url and req.sitekey):
+        raise Exception("Request parameters 'session', 'url' and 'sitekey' are mandatory in 'request.turnstile'.")
+    session, _ = SESSIONS_STORAGE.get(req.session)
+    timeout = int(req.maxTimeout) / 1000
+    deadline = Deadline(timeout)
+
+    def token(browser: Browser) -> ChallengeResolutionResultT:
+        page = browser.page
+        page.set_default_timeout(deadline.ms())
+        if page.url != req.url or not _transient(page, lambda: page.evaluate(TURNSTILE_READY_JS), False):
+            page.goto(req.url, wait_until="domcontentloaded")
+            # wait_for_function takes no "mw:" script: polled instead
+            if not _wait(deadline, lambda: _transient(page, lambda: page.evaluate(TURNSTILE_READY_JS), False), deadline.left()):
+                raise Exception("Turnstile did not load on the page")
+        sol = ChallengeResolutionResultT({})
+        sol.turnstile_token = page.evaluate(TURNSTILE_RENDER_JS, [req.sitekey, max(1000, deadline.ms() - 2000)])
+        sol.url = page.url
+        sol.status = 200
+        sol.userAgent = browser.user_agent
+        sol.response = page.content()
+        sol.cookies = [_to_selenium_cookie(c) for c in page.context.cookies(page.url)]
+        return sol
+
+    try:
+        solution = session.browser.call(token, timeout + CALL_GRACE)
+    except PlaywrightError as e:
+        raise Exception(str(e).splitlines()[0])
+    res = V1ResponseBase({})
+    res.status = STATUS_OK
+    res.message = "Turnstile token rendered"
+    res.solution = solution
     return res
 
 

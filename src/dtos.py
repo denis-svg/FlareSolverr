@@ -57,6 +57,8 @@ class V1RequestBase(object):
     blockUrls: list = None
     # Optional when you've got a turnstile captcha that needs to be clicked after X number of Tab presses
     tabs_till_verify : int = None
+    # request.turnstile: the site's Turnstile key, rendered again in the session's open page
+    sitekey: str = None
 
     def __init__(self, _dict):
         self.__dict__.update(_dict)
