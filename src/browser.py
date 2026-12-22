@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from typing import Callable, Optional
 from urllib.parse import unquote, urlparse
 
+from camoufox.addons import DefaultAddons
 from camoufox.sync_api import Camoufox
 from playwright.sync_api import Error as PlaywrightError
 
@@ -148,9 +149,11 @@ class Browser:
             raise
 
     def _launch_options(self) -> dict:
-        # always a Windows fingerprint: the image keeps only the fonts a Windows browser shows
+        # always a Windows fingerprint: the image keeps only the fonts a Windows browser shows.
+        # No uBlock Origin: its filter lists held ~1 GB per browser, two solves no longer fit
+        # in a 3Gi sidecar (kernel OOM, exit 137 on NC 12-22).
         options = {"headless": False, "humanize": True, "geoip": utils.get_config_geoip(),
-                   "os": "windows", "env": dict(os.environ)}
+                   "os": "windows", "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
         proxy = playwright_proxy(self.proxy)
         if proxy:
             logging.debug("Using browser proxy: %s", proxy["server"])
