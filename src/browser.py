@@ -17,6 +17,7 @@ from playwright.sync_api import Error as PlaywrightError
 import utils
 
 BROWSER_START_TIMEOUT = 180
+CAMOUFOX_OS = os.environ.get("CAMOUFOX_OS", "linux")
 _INPUT_LOCKS = defaultdict(threading.Lock)
 
 
@@ -149,11 +150,12 @@ class Browser:
             raise
 
     def _launch_options(self) -> dict:
-        # always a Windows fingerprint: the image keeps only the fonts a Windows browser shows.
+        # The host's own system by default: Turnstile refuses a Windows fingerprint on a Linux
+        # host (error 600010 on Maryland 12-22) and passes the same browser claiming Linux.
         # No uBlock Origin: its filter lists held ~1 GB per browser, two solves no longer fit
         # in a 3Gi sidecar (kernel OOM, exit 137 on NC 12-22).
         options = {"headless": False, "humanize": True, "geoip": utils.get_config_geoip(),
-                   "os": "windows", "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
+                   "os": CAMOUFOX_OS, "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
         proxy = playwright_proxy(self.proxy)
         if proxy:
             logging.debug("Using browser proxy: %s", proxy["server"])
