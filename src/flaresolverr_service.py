@@ -13,6 +13,7 @@ from playwright.sync_api import Error as PlaywrightError
 
 import utils
 from browser import Browser
+from tabs import TabBrowser
 from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   ChallengeResolutionT, HealthResponse, IndexResponse,
                   V1RequestBase, V1ResponseBase)
@@ -197,7 +198,8 @@ def _cmd_request_post(req: V1RequestBase) -> V1ResponseBase:
 def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     logging.debug("Creating new session...")
 
-    session, fresh = SESSIONS_STORAGE.create(session_id=req.session, proxy=req.proxy)
+    session, fresh = SESSIONS_STORAGE.create(session_id=req.session, proxy=req.proxy,
+                                             tabs=bool(req.tabs), tab=req.tab)
     session_id = session.session_id
 
     if not fresh:
@@ -254,7 +256,7 @@ def _resolve_challenge(req: V1RequestBase, method: str) -> ChallengeResolutionT:
 
             browser = session.browser
         else:
-            browser = Browser(req.proxy)
+            browser = TabBrowser(req.proxy, host=SESSIONS_STORAGE.host(req.tab)) if req.tab else Browser(req.proxy)
             logging.debug('New instance of the browser has been created to perform the request')
         deadline = Deadline(timeout)
         try:

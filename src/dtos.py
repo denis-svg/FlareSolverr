@@ -36,6 +36,10 @@ class V1RequestBase(object):
     proxy: dict = None
     session: str = None
     session_ttl_minutes: int = None
+    # Experimental: a session whose browser can hold tabs (tabs.py)
+    tabs: bool = None
+    # Experimental: a tabs session to open this one in, as a tab of its browser
+    tab: str = None
     headers: list = None  # deprecated v2.0.0, not used
     userAgent: str = None  # deprecated v2.0.0, not used
 

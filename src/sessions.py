@@ -5,6 +5,7 @@ from typing import Optional, Tuple
 from uuid import uuid1
 
 from browser import Browser
+from tabs import TabBrowser
 
 
 @dataclass
@@ -13,6 +14,8 @@ class Session:
     browser: Browser
     created_at: datetime
     proxy: Optional[dict] = None
+    tabs: bool = False
+    tab_of: Optional[str] = None
 
     def lifetime(self) -> timedelta:
         return datetime.now() - self.created_at
@@ -25,7 +28,8 @@ class SessionsStorage:
         self.sessions = {}
 
     def create(self, session_id: Optional[str] = None, proxy: Optional[dict] = None,
-               force_new: Optional[bool] = False) -> Tuple[Session, bool]:
+               force_new: Optional[bool] = False, tabs: bool = False,
+               tab: Optional[str] = None) -> Tuple[Session, bool]:
         """create creates new instance of the browser if necessary,
         assign defined (or newly generated) session_id to the instance
         and returns the session object. If a new session has been created
@@ -44,13 +48,27 @@ class SessionsStorage:
         if self.exists(session_id):
             return self.sessions[session_id], False
 
-        browser = Browser(proxy)
+        if tab:
+            browser = TabBrowser(proxy, host=self.host(tab))
+        elif tabs:
+            browser = TabBrowser(proxy)
+        else:
+            browser = Browser(proxy)
         created_at = datetime.now()
-        session = Session(session_id, browser, created_at, proxy)
+        session = Session(session_id, browser, created_at, proxy, bool(tabs), tab)
 
         self.sessions[session_id] = session
 
         return session, True
+
+    def host(self, session_id: str) -> TabBrowser:
+        """The browser a tab opens in: the given session's, which must be a tabs session or a tab."""
+        if not self.exists(session_id):
+            raise Exception(f"The session to open the tab in doesn't exist: {session_id}")
+        browser = self.sessions[session_id].browser
+        if not isinstance(browser, TabBrowser):
+            raise Exception(f"The session {session_id} can't hold tabs: create it with \"tabs\": true.")
+        return browser
 
     def exists(self, session_id: str) -> bool:
         return session_id in self.sessions
@@ -77,7 +95,8 @@ class SessionsStorage:
 
         if ttl is not None and session.lifetime() > ttl:
             logging.debug(f'session\'s lifetime has expired, so the session is recreated (session_id={session_id})')
-            return self.create(session_id, proxy=session.proxy, force_new=True)
+            tab = session.tab_of if session.tab_of and self.exists(session.tab_of) else None
+            return self.create(session_id, proxy=session.proxy, force_new=True, tabs=session.tabs, tab=tab)
 
         return session, False
 
