@@ -7,7 +7,7 @@ from datetime import timedelta
 from html import escape
 from random import uniform
 from typing import Callable, Optional
-from urllib.parse import unquote, quote
+from urllib.parse import unquote, unquote_plus, quote
 
 from playwright.sync_api import Error as PlaywrightError
 
@@ -694,19 +694,18 @@ def _post_request(req: V1RequestBase, page):
         parts = pair.split('=', 1)
         # noinspection PyBroadException
         try:
-            name = unquote(parts[0])
+            name = unquote_plus(parts[0])
         except Exception:
             name = parts[0]
         if name == 'submit':
             continue
         # noinspection PyBroadException
         try:
-            value = unquote(parts[1]) if len(parts) > 1 else ''
+            value = unquote_plus(parts[1]) if len(parts) > 1 else ''
         except Exception:
             value = parts[1] if len(parts) > 1 else ''
-        # Protection of " character, for syntax
-        value=value.replace('"','&quot;')
-        post_form += f'<input type="text" name="{escape(quote(name))}" value="{escape(quote(value))}"><br>'
+        # the browser form-encodes names and values on submit: quoting them here sent ctl00%2524...
+        post_form += f'<input type="text" name="{escape(name)}" value="{escape(value)}"><br>'
     post_form += '</form>'
     html_content = f"""
         <!DOCTYPE html>
