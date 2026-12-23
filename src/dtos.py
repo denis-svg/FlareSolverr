@@ -42,6 +42,7 @@ class V1RequestBase(object):
     tab: str = None
     # Experimental: run "mw:" scripts in the page's own world (request.turnstile needs it)
     main_world: bool = None
+    page_requests: int = None
     headers: list = None  # deprecated v2.0.0, not used
     userAgent: str = None  # deprecated v2.0.0, not used
 

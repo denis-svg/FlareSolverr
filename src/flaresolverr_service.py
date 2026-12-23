@@ -233,7 +233,7 @@ def _cmd_request_turnstile(req: V1RequestBase) -> V1ResponseBase:
     deadline = Deadline(timeout)
 
     def token(browser: Browser) -> ChallengeResolutionResultT:
-        page = browser.page
+        page = browser.page_for_request()
         page.set_default_timeout(deadline.ms())
         if page.url != req.url or not _transient(page, lambda: page.evaluate(TURNSTILE_READY_JS), False):
             page.goto(req.url, wait_until="domcontentloaded")
@@ -260,11 +260,20 @@ def _cmd_request_turnstile(req: V1RequestBase) -> V1ResponseBase:
     return res
 
 
+def _page_requests(value) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise Exception("'page_requests' must be a whole number of requests, 0 for never.")
+    return value
+
+
 def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     logging.debug("Creating new session...")
 
     session, fresh = SESSIONS_STORAGE.create(session_id=req.session, proxy=req.proxy,
-                                             tabs=bool(req.tabs), tab=req.tab, main_world=bool(req.main_world))
+                                             tabs=bool(req.tabs), tab=req.tab, main_world=bool(req.main_world),
+                                             page_requests=_page_requests(req.page_requests))
     session_id = session.session_id
 
     if not fresh:
@@ -513,7 +522,7 @@ def _to_selenium_cookie(cookie: dict) -> dict:
 
 
 def _evil_logic(req: V1RequestBase, browser: Browser, method: str, deadline: Deadline) -> ChallengeResolutionT:
-    page = browser.page
+    page = browser.page_for_request()
     page.set_default_timeout(deadline.ms())
     res = ChallengeResolutionT({})
     res.status = STATUS_OK

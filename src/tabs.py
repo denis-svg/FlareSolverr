@@ -155,6 +155,14 @@ class TabBrowser(Browser):
             options["geolocation"] = {"latitude": where.latitude, "longitude": where.longitude}
         return options
 
+    def new_tab(self):
+        # presses must go to the new page's window, as at the session's start
+        with self.server.opening:
+            before = self.keys.windows() if isinstance(self.keys, _TabKeys) else set()
+            page = super().new_tab()
+            self._own_window(before)
+        return page
+
     def _own_window(self, before: set):
         if not isinstance(self.keys, _TabKeys):
             return

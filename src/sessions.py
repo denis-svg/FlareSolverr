@@ -30,7 +30,8 @@ class SessionsStorage:
 
     def create(self, session_id: Optional[str] = None, proxy: Optional[dict] = None,
                force_new: Optional[bool] = False, tabs: bool = False,
-               tab: Optional[str] = None, main_world: bool = False) -> Tuple[Session, bool]:
+               tab: Optional[str] = None, main_world: bool = False,
+               page_requests: Optional[int] = None) -> Tuple[Session, bool]:
         """create creates new instance of the browser if necessary,
         assign defined (or newly generated) session_id to the instance
         and returns the session object. If a new session has been created
@@ -55,6 +56,8 @@ class SessionsStorage:
             browser = TabBrowser(proxy, main_world=main_world)
         else:
             browser = Browser(proxy, main_world=main_world)
+        if page_requests is not None:
+            browser.page_requests = page_requests
         created_at = datetime.now()
         session = Session(session_id, browser, created_at, proxy, bool(tabs), tab, browser.main_world)
 
@@ -98,7 +101,7 @@ class SessionsStorage:
             logging.debug(f'session\'s lifetime has expired, so the session is recreated (session_id={session_id})')
             tab = session.tab_of if session.tab_of and self.exists(session.tab_of) else None
             return self.create(session_id, proxy=session.proxy, force_new=True, tabs=session.tabs, tab=tab,
-                               main_world=session.main_world)
+                               main_world=session.main_world, page_requests=session.browser.page_requests)
 
         return session, False
 

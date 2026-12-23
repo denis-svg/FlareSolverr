@@ -125,6 +125,11 @@ def _url_pattern(pattern: str) -> re.Pattern:
     return re.compile(".*".join(re.escape(part) for part in pattern.split("*")))
 
 
+# A page that stays open grows: ~150 MB/min per session rendering Turnstile on Maryland (12-23), and a
+# reload keeps most of it (the page's content process stays). A new tab in the same context frees it.
+PAGE_REQUESTS = int(os.environ.get("PAGE_REQUESTS", "20"))
+
+
 class Browser:
     """One Camoufox on its own thread: Playwright's sync API only works on the thread that
     started it, and waitress serves each request on whichever thread is free."""
@@ -132,12 +137,15 @@ class Browser:
     def __init__(self, proxy: Optional[dict] = None, main_world: bool = False):
         self.proxy = proxy
         self.main_world = main_world
+        self.requests = 0
+        self.page_requests = PAGE_REQUESTS
         self.display: Optional[Display] = None
         self.page = None
         self.keys = None
         self.input_lock = None
         self.user_agent = None
         self._blocked = []
+        self._blocked_patterns = []
         self._routed = False
         self._jobs = queue.Queue()
         self._abandoned = False
@@ -182,7 +190,8 @@ class Browser:
                 self.keys, lock_key = XKeys(display), display
             self.input_lock = _INPUT_LOCKS[lock_key]
             with Camoufox(**self._launch_options()) as browser:
-                self.page = browser.new_page()
+                # browser.new_page()'s own context takes no second page, and new_tab() needs one
+                self.page = browser.new_context().new_page()
                 self.user_agent = self._read_user_agent()
                 started.set_result(None)
                 if not self._abandoned:
@@ -229,8 +238,26 @@ class Browser:
         self._jobs.put(None)
         self._thread.join(timeout=30)
 
+    def page_for_request(self):
+        """The page for the next request: a new tab once the current one has served page_requests (0: never)."""
+        if self.page_requests and self.requests >= self.page_requests:
+            self.new_tab()
+            logging.info(f"New page after {self.requests} requests")
+            self.requests = 0
+        self.requests += 1
+        return self.page
+
+    def new_tab(self):
+        """A new page in the same context (cookies kept) in place of the current one."""
+        old, self.page = self.page, self.page.context.new_page()
+        old.close()
+        self._routed = False
+        self.block(self._blocked_patterns)
+        return self.page
+
     def block(self, patterns: list):
         """Abort requests to these URL patterns; an empty list lifts a reused session's block."""
+        self._blocked_patterns = patterns
         self._blocked = [_url_pattern(p) for p in patterns]
         if self._blocked and not self._routed:
             self.page.route("**/*", self._route)
