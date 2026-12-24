@@ -22,14 +22,16 @@ from camoufox.utils import launch_options
 from playwright.sync_api import sync_playwright
 
 import utils
-from browser import BROWSER_START_TIMEOUT, _INPUT_LOCKS, Browser, Display, WinKeys, XKeys, playwright_proxy
+from browser import BROWSER_START_TIMEOUT, _INPUT_LOCKS, Browser, Display, WinKeys, XKeys
 
 
 class _Server:
     """The browser of a tabs session and its tabs. Stops with its last session."""
 
-    def __init__(self, options: dict, display: Optional[Display]):
+    def __init__(self, options: dict, display: Optional[Display], relay=None):
         self.display = display
+        # the connectTo relay of the launch proxy: tabs without a proxy of their own still use it
+        self.relay = relay
         self._users = 0
         self._lock = threading.Lock()
         # one page opens at a time, so the window that appears is that page's
@@ -87,6 +89,8 @@ class _Server:
                 pass
             except subprocess.TimeoutExpired:
                 os.killpg(self.proc.pid, signal.SIGKILL)
+        if self.relay:
+            self.relay.close()
         if self.display:
             self.display.stop()
 
@@ -136,7 +140,8 @@ class TabBrowser(Browser):
             self.keys, lock_key = _TabKeys(name), name
         self.input_lock = _INPUT_LOCKS[lock_key]
         try:
-            self.server = _Server(self._launch_options(), self.display)
+            self.server = _Server(self._launch_options(), self.display, self.relay)
+            self.relay = None
         except BaseException:
             if self.display:
                 self.display.stop()
@@ -145,7 +150,7 @@ class TabBrowser(Browser):
     def _tab_options(self) -> dict:
         """The tab's own proxy, and the timezone and location of its exit: the browser took
         them from the tabs session's proxy at launch."""
-        proxy = playwright_proxy(self.proxy)
+        proxy = self._browser_proxy()
         if not proxy:
             return {}
         options = {"proxy": proxy}
@@ -206,6 +211,7 @@ class TabBrowser(Browser):
             else:
                 logging.error("Browser thread failed: %s", e)
         finally:
+            self._close_relay()
             if acquired:
                 self.server.release()
             elif self.host is None and self.server is not None:

@@ -15,6 +15,7 @@ from camoufox.sync_api import Camoufox
 from playwright.sync_api import Error as PlaywrightError
 
 import utils
+from connect_to_relay import ConnectToRelay
 
 BROWSER_START_TIMEOUT = 180
 CAMOUFOX_OS = os.environ.get("CAMOUFOX_OS", "linux")
@@ -136,6 +137,7 @@ class Browser:
 
     def __init__(self, proxy: Optional[dict] = None, main_world: bool = False):
         self.proxy = proxy
+        self.relay: Optional[ConnectToRelay] = None
         self.main_world = main_world
         self.requests = 0
         self.page_requests = PAGE_REQUESTS
@@ -167,7 +169,7 @@ class Browser:
                    "os": CAMOUFOX_OS, "env": dict(os.environ), "exclude_addons": [DefaultAddons.UBO]}
         if self.main_world:
             options["main_world_eval"] = True
-        proxy = playwright_proxy(self.proxy)
+        proxy = self._browser_proxy()
         if proxy:
             logging.debug("Using browser proxy: %s", proxy["server"])
             options["proxy"] = proxy
@@ -178,6 +180,18 @@ class Browser:
         if self.display:
             options["virtual_display"] = self.display.name
         return options
+
+    def _browser_proxy(self) -> Optional[dict]:
+        """Playwright's proxy; with connectTo a localhost relay that tunnels to IPs stands in for it."""
+        if self.proxy and self.proxy.get('url') and self.proxy.get('connectTo'):
+            self.relay = ConnectToRelay(self.proxy)
+            return {"server": self.relay.url}
+        return playwright_proxy(self.proxy)
+
+    def _close_relay(self):
+        if self.relay:
+            self.relay.close()
+            self.relay = None
 
     def _run(self, started: Future):
         try:
@@ -202,6 +216,7 @@ class Browser:
             else:
                 logging.error("Browser thread failed: %s", e)
         finally:
+            self._close_relay()
             if self.display:
                 self.display.stop()
 
