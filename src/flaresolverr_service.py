@@ -401,32 +401,62 @@ def _challenge_gone(page) -> bool:
 def _widget_box(page) -> Optional[dict]:
     """The Turnstile widget's box on screen, scrolled into view: a real click only lands inside
     the visible area. Its iframe sits in a closed shadow root, out of reach of page scripts, but
-    Playwright still sees the frame; the hidden input's divs are the fallback."""
-    # Playwright can still report the frame's url as empty while the widget is already drawn
-    frames = [f for f in page.frames if f.parent_frame and
-              ("challenges.cloudflare.com" in f.url or f.url in ("", "about:blank"))]
-    for frame in sorted(frames, key=lambda f: "challenges.cloudflare.com" not in f.url):
-        box = _visible_box(page, _transient(page, frame.frame_element))
-        if box:
-            return box
+    Playwright still sees the frame; the divs around the hidden input are the fallback."""
+    row = _input_row(page)
+    cloudflare, unnamed = [], []
+    for frame in page.frames:
+        if not frame.parent_frame:
+            continue
+        if "challenges.cloudflare.com" in frame.url:
+            cloudflare.append(frame)
+        # Playwright can still report the frame's url as empty while the widget is already
+        # drawn; such a frame counts only inside the hidden input's row, never an ad elsewhere
+        elif frame.url in ("", "about:blank") and row:
+            unnamed.append(frame)
+    for frame in cloudflare + unnamed:
+        element = _transient(page, frame.frame_element)
+        box = _sized_box(page, element)
+        if box and (frame in cloudflare or _inside(box, row[1])):
+            return _scrolled_box(page, element)
+    return _scrolled_box(page, row[0]) if row else None
+
+
+def _input_row(page):
+    """The first div around the hidden input sized like a widget, with its box."""
     for depth in (1, 2, 3, 4):
         widget = page.locator(f"{TURNSTILE_SELECTORS[0]} >> xpath=ancestor::div[{depth}]")
-        box = _visible_box(page, _transient(page, lambda: widget.count() and widget.first))
+        element = _transient(page, lambda: widget.count() and widget.first)
+        box = _sized_box(page, element)
         if box:
-            return box
+            return element, box
     return None
 
 
-def _visible_box(page, element) -> Optional[dict]:
+def _read_box(page, element) -> Optional[dict]:
     if not element:
         return None
-    # a locator waits for its element, an element handle (the frame's) takes no timeout
-    read = (lambda: element.bounding_box(timeout=1000)) if hasattr(element, "first") else element.bounding_box
-    box = _transient(page, read)
-    if not (box and box["width"] > WIDGET_MIN_WIDTH and WIDGET_MIN_HEIGHT < box["height"] < WIDGET_MAX_HEIGHT):
-        return None
+    # a locator waits for its element, an element handle (a frame's) takes no timeout
+    if hasattr(element, "first"):
+        return _transient(page, lambda: element.bounding_box(timeout=1000))
+    return _transient(page, element.bounding_box)
+
+
+def _sized_box(page, element) -> Optional[dict]:
+    box = _read_box(page, element)
+    if box and box["width"] > WIDGET_MIN_WIDTH and WIDGET_MIN_HEIGHT < box["height"] < WIDGET_MAX_HEIGHT:
+        return box
+    return None
+
+
+def _scrolled_box(page, element) -> Optional[dict]:
     _transient(page, lambda: element.scroll_into_view_if_needed(timeout=2000))
-    return _transient(page, read)
+    return _read_box(page, element)
+
+
+def _inside(box: dict, outer: dict, slack: float = 2) -> bool:
+    return (box["x"] >= outer["x"] - slack and box["y"] >= outer["y"] - slack and
+            box["x"] + box["width"] <= outer["x"] + outer["width"] + slack and
+            box["y"] + box["height"] <= outer["y"] + outer["height"] + slack)
 
 
 def _mouse_press(browser: Browser) -> bool:
