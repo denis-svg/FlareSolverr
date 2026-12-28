@@ -54,6 +54,7 @@ class XKeys:
 
     def __init__(self, display: str):
         self.env = {**os.environ, "DISPLAY": display}
+        self.pointer_placed = False
 
     def _xdotool(self, *args, check=True) -> str:
         return subprocess.run(["xdotool", *args], env=self.env, capture_output=True, text=True,
@@ -72,13 +73,29 @@ class XKeys:
         self._xdotool("key", "--delay", "120", name)
 
     def click(self, x: int, y: int):
-        """A real left click at screen x, y, the pointer moved there in a few steps."""
+        """A real left click at screen x, y: the pointer comes along a curve, speeding up and then
+        slowing down, and the button is held for a moment, as a hand would."""
+        if not self.pointer_placed:
+            # a new screen always starts with the pointer in its middle
+            self._xdotool("mousemove", str(randint(200, 1700)), str(randint(150, 900)))
+            self.pointer_placed = True
+            time.sleep(uniform(0.2, 0.6))
         x0, y0 = (int(v) for v in re.findall(r"\d+", self._xdotool("getmouselocation"))[:2])
-        steps = randint(6, 10)
+        # a control point to one side of the straight line bends the path
+        bend = uniform(-0.3, 0.3)
+        cx, cy = (x0 + x) / 2 - (y - y0) * bend, (y0 + y) / 2 + (x - x0) * bend
+        steps = randint(15, 25)
         for i in range(1, steps + 1):
-            self._xdotool("mousemove", str(x0 + (x - x0) * i // steps), str(y0 + (y - y0) * i // steps))
-            time.sleep(uniform(0.01, 0.03))
-        self._xdotool("click", "1")
+            t = i / steps
+            t = t * t * (3 - 2 * t)
+            px = (1 - t) ** 2 * x0 + 2 * (1 - t) * t * cx + t * t * x
+            py = (1 - t) ** 2 * y0 + 2 * (1 - t) * t * cy + t * t * y
+            self._xdotool("mousemove", str(max(0, round(px))), str(max(0, round(py))))
+            time.sleep(uniform(0.008, 0.02))
+        time.sleep(uniform(0.05, 0.2))
+        self._xdotool("mousedown", "1")
+        time.sleep(uniform(0.05, 0.15))
+        self._xdotool("mouseup", "1")
 
 
 class WinKeys:
