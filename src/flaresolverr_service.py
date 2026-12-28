@@ -398,7 +398,7 @@ def _challenge_gone(page) -> bool:
     return all(_has(page, selector) is False for selector in CHALLENGE_SELECTORS)
 
 
-def _widget_box(page) -> Optional[dict]:
+def _widget_box(page, keys=None) -> Optional[dict]:
     """The Turnstile widget's box on screen, scrolled into view: a real click only lands inside
     the visible area. Its iframe sits in a closed shadow root, out of reach of page scripts, but
     Playwright still sees the frame; the divs around the hidden input are the fallback."""
@@ -417,8 +417,8 @@ def _widget_box(page) -> Optional[dict]:
         element = _transient(page, frame.frame_element)
         box = _sized_box(page, element)
         if box and (frame in cloudflare or _inside(box, row[1])):
-            return _scrolled_box(page, element)
-    return _scrolled_box(page, row[0]) if row else None
+            return _scrolled_box(page, element, keys)
+    return _scrolled_box(page, row[0], keys) if row else None
 
 
 def _input_row(page):
@@ -448,9 +448,40 @@ def _sized_box(page, element) -> Optional[dict]:
     return None
 
 
-def _scrolled_box(page, element) -> Optional[dict]:
+def _scrolled_box(page, element, keys=None) -> Optional[dict]:
+    if keys is not None and hasattr(keys, "scroll"):
+        _wheel_into_view(page, element, keys)
+    # no-op once the wheel has brought it in
     _transient(page, lambda: element.scroll_into_view_if_needed(timeout=2000))
     return _read_box(page, element)
+
+
+def _wheel_into_view(page, element, keys):
+    """Turns the real wheel until the widget is well inside the window, as a person scrolls to it;
+    a notch's size is not known beforehand, so it is measured from the first turn."""
+    view = _transient(page, lambda: page.evaluate(
+        "() => [window.mozInnerScreenX, window.mozInnerScreenY, window.devicePixelRatio,"
+        " window.innerWidth, window.innerHeight]"))
+    if not view:
+        return
+    left, top, scale, width, height = view
+    notch_px = 80.0
+    keys.focus(page)
+    for _ in range(4):
+        box = _read_box(page, element)
+        if not box or (box["y"] >= 0 and box["y"] + box["height"] <= height):
+            return
+        offset = box["y"] + box["height"] / 2 - height * uniform(0.45, 0.65)
+        notches = max(1, round(abs(offset) / notch_px))
+        px, py = width * uniform(0.3, 0.7), height * uniform(0.3, 0.6)
+        keys.scroll(notches, offset > 0, round((left + px) * scale), round((top + py) * scale), notch_px)
+        # Firefox animates each notch
+        time.sleep(uniform(0.3, 0.5))
+        after = _read_box(page, element)
+        if after and abs(box["y"] - after["y"]) > 5:
+            notch_px = abs(box["y"] - after["y"]) / notches
+        logging.debug("Wheel %s notches %s, widget y %s -> %s", notches, "down" if offset > 0 else "up",
+                      round(box["y"]), round(after["y"]) if after else None)
 
 
 def _inside(box: dict, outer: dict, slack: float = 2) -> bool:
@@ -462,7 +493,7 @@ def _inside(box: dict, outer: dict, slack: float = 2) -> bool:
 def _mouse_press(browser: Browser) -> bool:
     """A real X click on the checkbox: like Playwright's keys, its synthetic mouse never reaches it."""
     page = browser.page
-    box = _widget_box(page)
+    box = _widget_box(page, browser.keys)
     if box is None:
         return False
     x = box["x"] + CHECKBOX_INSET + uniform(-3, 3)

@@ -102,6 +102,52 @@ class XKeys:
         time.sleep(uniform(0.05, 0.15))
         self._xdotool("mouseup", "1")
 
+    # Pydoll's humanized scroll: duration, CSS easing, frame timing, pauses and overshoot
+    SCROLL_EASE = (0.645, 0.045, 0.355, 1.0)
+    SCROLL_FRAME, SCROLL_PAUSE_P, SCROLL_OVERSHOOT_P = 0.012, 0.05, 0.15
+
+    def scroll(self, notches: int, down: bool, x: int, y: int, notch_px: float):
+        """Turns the real wheel by notches with the pointer at screen x, y: a notch goes out each
+        time the eased curve passes the next one, so it speeds up and slows down."""
+        x0, y0 = (int(v) for v in re.findall(r"\d+", self._xdotool("getmouselocation"))[:2])
+        self._move(x0, y0, x, y)
+        self.pointer_placed = True
+        time.sleep(uniform(0.1, 0.3))
+        forward, back = ("5", "4") if down else ("4", "5")
+        extra = 1 if random() < self.SCROLL_OVERSHOOT_P else 0
+        total = notches + extra
+        duration = min(uniform(0.5, 1.5) * (1 + 0.2 * total * notch_px / 1000), 3.0)
+        sent, began = 0, time.monotonic()
+        while sent < total:
+            t = min((time.monotonic() - began) / duration, 1.0)
+            due = total if t >= 1 else int(self._ease(t) * total)
+            while sent < due:
+                self._xdotool("click", forward)
+                sent += 1
+            time.sleep(self.SCROLL_FRAME + uniform(-0.002, 0.002))
+            if random() < self.SCROLL_PAUSE_P:
+                pause = uniform(0.02, 0.05)
+                time.sleep(pause)
+                began += pause
+        if extra:
+            time.sleep(uniform(0.1, 0.2))
+            self._xdotool("click", back)
+
+    @classmethod
+    def _ease(cls, t: float) -> float:
+        """y of the CSS cubic Bezier at x = t."""
+        x1, y1, x2, y2 = cls.SCROLL_EASE
+        def bez(u, a, b):
+            return 3 * (1 - u) ** 2 * u * a + 3 * (1 - u) * u * u * b + u ** 3
+        lo, hi = 0.0, 1.0
+        for _ in range(30):
+            mid = (lo + hi) / 2
+            if bez(mid, x1, x2) < t:
+                lo = mid
+            else:
+                hi = mid
+        return bez((lo + hi) / 2, y1, y2)
+
     def _move(self, x0: float, y0: float, x: float, y: float):
         distance = math.hypot(x - x0, y - y0)
         if distance < 1:
