@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import queue
 import re
@@ -7,7 +8,7 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import Future
-from random import randint, uniform
+from random import choice, gauss, randint, random, uniform
 from typing import Callable, Optional
 from urllib.parse import unquote, urlparse
 
@@ -72,30 +73,63 @@ class XKeys:
     def key(self, name: str):
         self._xdotool("key", "--delay", "120", name)
 
+    # Fitts's law, T = a + b * log2(D / W + 1), with the constants Pydoll uses; W is the checkbox
+    FITTS_A, FITTS_B, TARGET_WIDTH, MAX_MOVE = 0.070, 0.150, 24, 2.5
+    TREMOR_PX = 1.0
+    OVERSHOOT_FROM_PX, OVERSHOOT_P = 300, 0.7
+
     def click(self, x: int, y: int):
-        """A real left click at screen x, y: the pointer comes along a curve, speeding up and then
-        slowing down, and the button is held for a moment, as a hand would."""
+        """A real left click at screen x, y, moved there the way a hand moves: a bent path, a
+        minimum-jerk speed profile over a Fitts's-law duration, a little tremor, on long moves
+        often past the target and back, and the button held for a moment."""
         if not self.pointer_placed:
             # a new screen always starts with the pointer in its middle
             self._xdotool("mousemove", str(randint(200, 1700)), str(randint(150, 900)))
             self.pointer_placed = True
             time.sleep(uniform(0.2, 0.6))
         x0, y0 = (int(v) for v in re.findall(r"\d+", self._xdotool("getmouselocation"))[:2])
-        # a control point to one side of the straight line bends the path
-        bend = uniform(-0.3, 0.3)
-        cx, cy = (x0 + x) / 2 - (y - y0) * bend, (y0 + y) / 2 + (x - x0) * bend
-        steps = randint(15, 25)
-        for i in range(1, steps + 1):
-            t = i / steps
-            t = t * t * (3 - 2 * t)
-            px = (1 - t) ** 2 * x0 + 2 * (1 - t) * t * cx + t * t * x
-            py = (1 - t) ** 2 * y0 + 2 * (1 - t) * t * cy + t * t * y
-            self._xdotool("mousemove", str(max(0, round(px))), str(max(0, round(py))))
-            time.sleep(uniform(0.008, 0.02))
+        distance = math.hypot(x - x0, y - y0)
+        if distance > self.OVERSHOOT_FROM_PX and random() < self.OVERSHOOT_P:
+            past = min(uniform(0.03, 0.08) * distance, 25)
+            ox, oy = x + (x - x0) / distance * past, y + (y - y0) / distance * past
+            self._move(x0, y0, ox, oy)
+            time.sleep(uniform(0.05, 0.15))
+            self._move(ox, oy, x, y)
+        else:
+            self._move(x0, y0, x, y)
         time.sleep(uniform(0.05, 0.2))
         self._xdotool("mousedown", "1")
         time.sleep(uniform(0.05, 0.15))
         self._xdotool("mouseup", "1")
+
+    def _move(self, x0: float, y0: float, x: float, y: float):
+        distance = math.hypot(x - x0, y - y0)
+        if distance < 1:
+            return
+        duration = min(self.FITTS_A + self.FITTS_B * math.log2(distance / self.TARGET_WIDTH + 1), self.MAX_MOVE)
+        duration *= uniform(0.85, 1.15)
+        # two control points off the straight line, each 10-30% of the distance to one side
+        nx, ny = -(y - y0) / distance, (x - x0) / distance
+        side = choice((-1, 1))
+        c1 = (x0 + (x - x0) / 3 + nx * side * uniform(0.1, 0.3) * distance,
+              y0 + (y - y0) / 3 + ny * side * uniform(0.1, 0.3) * distance)
+        c2 = (x0 + 2 * (x - x0) / 3 + nx * side * uniform(0.1, 0.3) * distance,
+              y0 + 2 * (y - y0) / 3 + ny * side * uniform(0.1, 0.3) * distance)
+        began = time.monotonic()
+        while True:
+            t = min((time.monotonic() - began) / duration, 1.0)
+            s = 10 * t ** 3 - 15 * t ** 4 + 6 * t ** 5
+            u = 1 - s
+            px = u ** 3 * x0 + 3 * u * u * s * c1[0] + 3 * u * s * s * c2[0] + s ** 3 * x
+            py = u ** 3 * y0 + 3 * u * u * s * c1[1] + 3 * u * s * s * c2[1] + s ** 3 * y
+            if t < 1:
+                # tremor shows when the hand is slow: largest at the start and the end, none at the target
+                shake = self.TREMOR_PX * (1 - 30 * t * t * (1 - t) * (1 - t) / 1.875)
+                px, py = px + gauss(0, shake), py + gauss(0, shake)
+            self._xdotool("mousemove", str(max(0, round(px))), str(max(0, round(py))))
+            if t >= 1:
+                return
+            time.sleep(uniform(0.008, 0.016))
 
 
 class WinKeys:
