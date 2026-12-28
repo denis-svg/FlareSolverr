@@ -55,6 +55,10 @@ TURNSTILE_WAIT_TIMEOUT = 10
 FIRST_PRESS_DELAY = 10
 # after an accepted press Cloudflare shows "Verifying..." for a few seconds; a second press then undoes it
 PRESS_SETTLE_TIMEOUT = 20
+# the checkbox sits this far in from the widget's left edge
+CHECKBOX_INSET = 25
+# a box this size is the widget, not the page around the hidden input
+WIDGET_MIN_WIDTH, WIDGET_MIN_HEIGHT, WIDGET_MAX_HEIGHT = 40, 20, 120
 # a job past its deadline is still inside a Playwright call; give it time to come back
 CALL_GRACE = 30
 SESSIONS_STORAGE = SessionsStorage()
@@ -392,6 +396,49 @@ def _challenge_gone(page) -> bool:
     return all(_has(page, selector) is False for selector in CHALLENGE_SELECTORS)
 
 
+def _widget_box(page) -> Optional[dict]:
+    """The Turnstile widget's box, found from its hidden input with locators only: the checkbox is
+    in a closed shadow root, and running a script in the page can reset the challenge."""
+    for depth in (1, 2, 3, 4):
+        widget = page.locator(f"{TURNSTILE_SELECTORS[0]} >> xpath=ancestor::div[{depth}]")
+        box = _transient(page, lambda: widget.count() and widget.first.bounding_box(timeout=1000))
+        if box and box["width"] > WIDGET_MIN_WIDTH and WIDGET_MIN_HEIGHT < box["height"] < WIDGET_MAX_HEIGHT:
+            return box
+    return None
+
+
+def _mouse_press(browser: Browser) -> bool:
+    """A real X click on the checkbox: like Playwright's keys, its synthetic mouse never reaches it."""
+    page = browser.page
+    box = _widget_box(page)
+    if box is None:
+        return False
+    x = box["x"] + CHECKBOX_INSET + uniform(-3, 3)
+    y = box["y"] + box["height"] / 2 + uniform(-3, 3)
+    if not hasattr(browser.keys, "click"):
+        page.mouse.click(x, y)
+        return True
+    # where the page's viewport sits on the screen
+    left, top, scale = page.evaluate("() => [window.mozInnerScreenX, window.mozInnerScreenY, window.devicePixelRatio]")
+    logging.debug("Widget box %s, viewport at %s,%s", box, left, top)
+    browser.keys.focus(page)
+    browser.keys.click(round((left + x) * scale), round((top + y) * scale))
+    return True
+
+
+def _keys_press(browser: Browser, num_tabs: int) -> bool:
+    page = browser.page
+    if not _reset_focus(page):
+        return False
+    browser.keys.focus(page)
+    for _ in range(num_tabs):
+        browser.keys.key("Tab")
+        time.sleep(0.1 + uniform(0.02, 0.1))
+    time.sleep(0.35 + uniform(0.05, 0.2))
+    browser.keys.key("space")
+    return True
+
+
 def _html_handle(page):
     return _transient(page, lambda: page.evaluate_handle("document.documentElement"))
 
@@ -425,17 +472,22 @@ def click_verify(browser: Browser, deadline: Deadline, num_tabs: int = 1, not_be
     page = browser.page
     logging.debug("Try to find the Cloudflare verify checkbox...")
     _sleep(deadline, max(5 + uniform(0.1, 0.5), not_before - time.monotonic()))
+    mode = utils.get_config_click_mode()
+    if mode == "alternate":
+        browser.presses += 1
+        mode = "mouse" if browser.presses % 2 == 0 else "keys"
     with browser.input_lock:
-        if not _reset_focus(page):
+        if mode == "mouse":
+            if _transient(page, lambda: _mouse_press(browser), False):
+                logging.debug("Cloudflare verify checkbox clicked with the mouse!")
+            else:
+                logging.debug("No Turnstile widget box to click yet, the press waits for the next attempt.")
+                return
+        elif not _keys_press(browser, num_tabs):
             logging.debug("The page is reloading, the press waits for the next attempt.")
             return
-        browser.keys.focus(page)
-        for _ in range(num_tabs):
-            browser.keys.key("Tab")
-            time.sleep(0.1 + uniform(0.02, 0.1))
-        time.sleep(0.35 + uniform(0.05, 0.2))
-        browser.keys.key("space")
-    logging.debug(f"Cloudflare verify checkbox pressed after {num_tabs} tabs!")
+        else:
+            logging.debug(f"Cloudflare verify checkbox pressed after {num_tabs} tabs!")
 
     button = page.locator("xpath=//input[@type='button' and @value='Verify you are human']")
     if _transient(page, button.count, 0):

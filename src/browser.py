@@ -7,6 +7,7 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import Future
+from random import randint, uniform
 from typing import Callable, Optional
 from urllib.parse import unquote, urlparse
 
@@ -69,6 +70,15 @@ class XKeys:
 
     def key(self, name: str):
         self._xdotool("key", "--delay", "120", name)
+
+    def click(self, x: int, y: int):
+        """A real left click at screen x, y, the pointer moved there in a few steps."""
+        x0, y0 = (int(v) for v in re.findall(r"\d+", self._xdotool("getmouselocation"))[:2])
+        steps = randint(6, 10)
+        for i in range(1, steps + 1):
+            self._xdotool("mousemove", str(x0 + (x - x0) * i // steps), str(y0 + (y - y0) * i // steps))
+            time.sleep(uniform(0.01, 0.03))
+        self._xdotool("click", "1")
 
 
 class WinKeys:
@@ -145,6 +155,8 @@ class Browser:
         self.page = None
         self.keys = None
         self.input_lock = None
+        # counts presses for CLICK_MODE=alternate
+        self.presses = 0
         self.user_agent = None
         self._blocked = []
         self._blocked_patterns = []
