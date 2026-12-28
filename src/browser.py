@@ -155,8 +155,8 @@ class Browser:
         self.page = None
         self.keys = None
         self.input_lock = None
-        # counts presses for CLICK_MODE=alternate
-        self.presses = 0
+        # None: the sidecar's CLICK_MODE
+        self.click_mode: Optional[str] = None
         self.user_agent = None
         self._blocked = []
         self._blocked_patterns = []

@@ -43,6 +43,8 @@ class V1RequestBase(object):
     # Experimental: run "mw:" scripts in the page's own world (request.turnstile needs it)
     main_world: bool = None
     page_requests: int = None
+    # sessions.create: how this session presses the Turnstile checkbox (keys or mouse)
+    clickMode: str = None
     headers: list = None  # deprecated v2.0.0, not used
     userAgent: str = None  # deprecated v2.0.0, not used
 

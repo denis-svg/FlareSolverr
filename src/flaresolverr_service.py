@@ -275,9 +275,11 @@ def _page_requests(value) -> Optional[int]:
 def _cmd_sessions_create(req: V1RequestBase) -> V1ResponseBase:
     logging.debug("Creating new session...")
 
+    click_mode = utils.click_mode(req.clickMode, "clickMode") if req.clickMode is not None else None
     session, fresh = SESSIONS_STORAGE.create(session_id=req.session, proxy=req.proxy,
                                              tabs=bool(req.tabs), tab=req.tab, main_world=bool(req.main_world),
-                                             page_requests=_page_requests(req.page_requests))
+                                             page_requests=_page_requests(req.page_requests),
+                                             click_mode=click_mode)
     session_id = session.session_id
 
     if not fresh:
@@ -472,10 +474,7 @@ def click_verify(browser: Browser, deadline: Deadline, num_tabs: int = 1, not_be
     page = browser.page
     logging.debug("Try to find the Cloudflare verify checkbox...")
     _sleep(deadline, max(5 + uniform(0.1, 0.5), not_before - time.monotonic()))
-    mode = utils.get_config_click_mode()
-    if mode == "alternate":
-        browser.presses += 1
-        mode = "mouse" if browser.presses % 2 == 0 else "keys"
+    mode = browser.click_mode or utils.get_config_click_mode()
     with browser.input_lock:
         if mode == "mouse":
             if _transient(page, lambda: _mouse_press(browser), False):

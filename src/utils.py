@@ -22,12 +22,20 @@ def get_config_browser_wait_timeout() -> int:
     return int(os.environ.get('BROWSER_WAIT_TIMEOUT', 1))
 
 
-def get_config_click_mode() -> str:
-    """keys: Tab+Space; mouse: a click on the widget's box; alternate: one, then the other."""
-    mode = os.environ.get('CLICK_MODE', 'keys').lower()
-    if mode not in ('keys', 'mouse', 'alternate'):
-        raise Exception("CLICK_MODE must be keys, mouse or alternate, not %r" % mode)
+CLICK_MODES = ('keys', 'mouse')
+
+
+def click_mode(value: str, name: str) -> str:
+    """keys: Tab+Space; mouse: a click on the widget's box."""
+    mode = value.lower()
+    if mode not in CLICK_MODES:
+        raise Exception("%s must be keys or mouse, not %r" % (name, value))
     return mode
+
+
+def get_config_click_mode() -> str:
+    """The sidecar's default, for sessions created without clickMode and requests without a session."""
+    return click_mode(os.environ.get('CLICK_MODE', 'keys'), 'CLICK_MODE')
 
 
 def get_config_geoip() -> bool:
