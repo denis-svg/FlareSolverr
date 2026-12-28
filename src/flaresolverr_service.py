@@ -399,14 +399,32 @@ def _challenge_gone(page) -> bool:
 
 
 def _widget_box(page) -> Optional[dict]:
-    """The Turnstile widget's box, found from its hidden input with locators only: the checkbox is
-    in a closed shadow root, and running a script in the page can reset the challenge."""
+    """The Turnstile widget's box on screen, scrolled into view: a real click only lands inside
+    the visible area. Its iframe sits in a closed shadow root, out of reach of page scripts, but
+    Playwright still sees the frame; the hidden input's divs are the fallback."""
+    for frame in page.frames:
+        if "challenges.cloudflare.com" in frame.url:
+            box = _visible_box(page, _transient(page, frame.frame_element))
+            if box:
+                return box
     for depth in (1, 2, 3, 4):
         widget = page.locator(f"{TURNSTILE_SELECTORS[0]} >> xpath=ancestor::div[{depth}]")
-        box = _transient(page, lambda: widget.count() and widget.first.bounding_box(timeout=1000))
-        if box and box["width"] > WIDGET_MIN_WIDTH and WIDGET_MIN_HEIGHT < box["height"] < WIDGET_MAX_HEIGHT:
+        box = _visible_box(page, _transient(page, lambda: widget.count() and widget.first))
+        if box:
             return box
     return None
+
+
+def _visible_box(page, element) -> Optional[dict]:
+    if not element:
+        return None
+    # a locator waits for its element, an element handle (the frame's) takes no timeout
+    read = (lambda: element.bounding_box(timeout=1000)) if hasattr(element, "first") else element.bounding_box
+    box = _transient(page, read)
+    if not (box and box["width"] > WIDGET_MIN_WIDTH and WIDGET_MIN_HEIGHT < box["height"] < WIDGET_MAX_HEIGHT):
+        return None
+    _transient(page, lambda: element.scroll_into_view_if_needed(timeout=2000))
+    return _transient(page, read)
 
 
 def _mouse_press(browser: Browser) -> bool:
