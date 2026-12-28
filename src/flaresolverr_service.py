@@ -402,11 +402,13 @@ def _widget_box(page) -> Optional[dict]:
     """The Turnstile widget's box on screen, scrolled into view: a real click only lands inside
     the visible area. Its iframe sits in a closed shadow root, out of reach of page scripts, but
     Playwright still sees the frame; the hidden input's divs are the fallback."""
-    for frame in page.frames:
-        if "challenges.cloudflare.com" in frame.url:
-            box = _visible_box(page, _transient(page, frame.frame_element))
-            if box:
-                return box
+    # Playwright can still report the frame's url as empty while the widget is already drawn
+    frames = [f for f in page.frames if f.parent_frame and
+              ("challenges.cloudflare.com" in f.url or f.url in ("", "about:blank"))]
+    for frame in sorted(frames, key=lambda f: "challenges.cloudflare.com" not in f.url):
+        box = _visible_box(page, _transient(page, frame.frame_element))
+        if box:
+            return box
     for depth in (1, 2, 3, 4):
         widget = page.locator(f"{TURNSTILE_SELECTORS[0]} >> xpath=ancestor::div[{depth}]")
         box = _visible_box(page, _transient(page, lambda: widget.count() and widget.first))
