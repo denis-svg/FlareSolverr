@@ -27,11 +27,12 @@ _INPUT_LOCKS = defaultdict(threading.Lock)
 class Display:
     """A private Xvfb screen: keyboard focus is per display, so browsers solving at once
     on a shared one would steal each other's key presses."""
+    WIDTH, HEIGHT = 1920, 1080
 
     def __init__(self):
         read_fd, write_fd = os.pipe()
         self.proc = subprocess.Popen(
-            ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1920x1080x24", "-nolisten", "tcp"],
+            ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", f"{self.WIDTH}x{self.HEIGHT}x24", "-nolisten", "tcp"],
             pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(write_fd)
         with os.fdopen(read_fd) as f:
@@ -55,7 +56,12 @@ class XKeys:
 
     def __init__(self, display: str):
         self.env = {**os.environ, "DISPLAY": display}
-        self.pointer_placed = False
+
+    def place_pointer(self, width: int, height: int):
+        """Anywhere on a new screen, while the browser shows a blank page: the site's first event is
+        then the start of a move, as with a person whose pointer is just somewhere. The browser's
+        start puts it in the exact middle, and a jump at the first click is an event no hand makes."""
+        self._xdotool("mousemove", str(randint(40, width - 40)), str(randint(40, height - 40)))
 
     def _xdotool(self, *args, check=True) -> str:
         return subprocess.run(["xdotool", *args], env=self.env, capture_output=True, text=True,
@@ -82,12 +88,8 @@ class XKeys:
         """A real left click at screen x, y, moved there the way a hand moves: a bent path, a
         minimum-jerk speed profile over a Fitts's-law duration, a little tremor, on long moves
         often past the target and back, and the button held for a moment."""
-        if not self.pointer_placed:
-            # a new screen always starts with the pointer in its middle
-            self._xdotool("mousemove", str(randint(200, 1700)), str(randint(150, 900)))
-            self.pointer_placed = True
-            time.sleep(uniform(0.2, 0.6))
         x0, y0 = (int(v) for v in re.findall(r"\d+", self._xdotool("getmouselocation"))[:2])
+        logging.debug("Pointer from %s,%s to %s,%s", x0, y0, x, y)
         distance = math.hypot(x - x0, y - y0)
         if distance > self.OVERSHOOT_FROM_PX and random() < self.OVERSHOOT_P:
             past = min(uniform(0.03, 0.08) * distance, 25)
@@ -110,8 +112,8 @@ class XKeys:
         """Turns the real wheel by notches with the pointer at screen x, y: a notch goes out each
         time the eased curve passes the next one, so it speeds up and slows down."""
         x0, y0 = (int(v) for v in re.findall(r"\d+", self._xdotool("getmouselocation"))[:2])
+        logging.debug("Pointer from %s,%s to %s,%s to scroll", x0, y0, x, y)
         self._move(x0, y0, x, y)
-        self.pointer_placed = True
         time.sleep(uniform(0.1, 0.3))
         forward, back = ("5", "4") if down else ("4", "5")
         extra = 1 if random() < self.SCROLL_OVERSHOOT_P else 0
@@ -315,6 +317,8 @@ class Browser:
             with Camoufox(**self._launch_options()) as browser:
                 # browser.new_page()'s own context takes no second page, and new_tab() needs one
                 self.page = browser.new_context().new_page()
+                if self.display:
+                    self.keys.place_pointer(Display.WIDTH, Display.HEIGHT)
                 self.user_agent = self._read_user_agent()
                 started.set_result(None)
                 if not self._abandoned:

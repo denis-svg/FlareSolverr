@@ -199,6 +199,8 @@ class TabBrowser(Browser):
                     before = self.keys.windows() if isinstance(self.keys, _TabKeys) else set()
                     self.page = context.new_page()
                     self._own_window(before)
+                if self.host is None and self.display:
+                    self.keys.place_pointer(Display.WIDTH, Display.HEIGHT)
                 self.user_agent = self._read_user_agent()
                 started.set_result(None)
                 if not self._abandoned:
