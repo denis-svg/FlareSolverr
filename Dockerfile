@@ -25,6 +25,8 @@ USER flaresolverr
 # fonts are never shown. Removed in the same layer as the fetch, or the image would keep them.
 RUN python -m camoufox fetch \
     && rm -rf /app/.cache/camoufox/fonts/M
+# BROWSER_ENGINE=invisible: its Firefox and GeoIP database (~1 GB)
+RUN python -m invisible_playwright fetch
 
 COPY src .
 COPY package.json ../

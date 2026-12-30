@@ -3,6 +3,8 @@ waitress==3.0.2
 camoufox[geoip]==0.4.11
 # camoufox does not pin it; 1.66 breaks every page.evaluate on its Firefox 159 build
 playwright==1.58.0
+# BROWSER_ENGINE=invisible; it bundles its own Playwright client, so no clash with the one above
+invisible-playwright==79.67.0
 prometheus-client==0.26.0
 requests==2.34.2
 certifi==2026.10.23

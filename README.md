@@ -317,6 +317,8 @@ This works like `request.get`, with the addition of the postData parameter. Note
 | TZ                   | UTC                    | Timezone used in the logs and the web browser. Example: `TZ=Europe/London`.                                                              |
 | LANG                 | none                   | Language used in the web browser. Example: `LANG=en_GB`.                                                                                 |
 | HEADLESS             | true                   | Only for debugging. To run the web browser in headless mode or visible.                                                                  |
+| BROWSER_ENGINE       | camoufox               | `camoufox`, or `invisible` for invisible-playwright's Firefox (presents itself as Windows; no tab sessions).                              |
+| BROWSER_TIMEZONE     | none                   | `invisible` only: the browser's IANA time zone. Empty: the zone of the proxy's exit IP. Example: `America/New_York`.                     |
 | DISABLE_MEDIA        | false                  | To disable loading images, CSS, and other media in the web browser to save network bandwidth.                                            |
 | BROWSER_WAIT_TIMEOUT | 1                    | Seconds to wait for the web browser to reach an expected page state on each attempt. Increase it on slow hosts or slow websites.         |
 | TEST_URL             | https://www.google.com | FlareSolverr makes a request on start to make sure the web browser is working. You can change that URL if it is blocked in your country. |

@@ -14,13 +14,31 @@ from urllib.parse import unquote, urlparse
 
 from camoufox.addons import DefaultAddons
 from camoufox.sync_api import Camoufox
-from playwright.sync_api import Error as PlaywrightError
+from invisible_playwright.sync_api import Error as InvisibleError
+from invisible_playwright.sync_api import InvisiblePlaywright
+from playwright.sync_api import Error as CamoufoxError
 
 import utils
 from connect_to_relay import ConnectToRelay
 
 BROWSER_START_TIMEOUT = 180
 CAMOUFOX_OS = os.environ.get("CAMOUFOX_OS", "linux")
+# invisible: invisible-playwright's Firefox, which presents itself as Windows. From 2026-12-30 Turnstile
+# answers Camoufox 600010 from a Linux container in every setup tried, and passes this one (Maryland, NC).
+BROWSER_ENGINE = os.environ.get("BROWSER_ENGINE", "camoufox").lower()
+if BROWSER_ENGINE not in ("camoufox", "invisible"):
+    raise Exception("BROWSER_ENGINE must be camoufox or invisible, not %r" % BROWSER_ENGINE)
+# Camoufox evaluates in an isolated world unless the script starts with "mw:"; invisible always in the page's
+MAIN_WORLD = "mw:" if BROWSER_ENGINE == "camoufox" else ""
+# Each engine ships its own Playwright client, with its own exception classes
+PlaywrightError = (CamoufoxError, InvisibleError)
+# As Byparr runs it: JSON answers stay raw text, and no cross-origin isolation or HTTPS upgrade
+INVISIBLE_PREFS = {
+    "devtools.jsonview.enabled": False,
+    "browser.tabs.remote.useCrossOriginOpenerPolicy": False,
+    "browser.tabs.remote.useCrossOriginEmbedderPolicy": False,
+    "dom.security.https_first": False,
+}
 _INPUT_LOCKS = defaultdict(threading.Lock)
 
 
@@ -54,8 +72,14 @@ class XKeys:
     """Real key presses through XTEST. Playwright's synthetic keys never reach the
     Cloudflare checkbox: it sits in a cross-origin iframe inside a closed shadow root."""
 
-    def __init__(self, display: str):
+    def __init__(self, display: str, extra_env: Optional[dict] = None):
         self.env = {**os.environ, "DISPLAY": display}
+        # a None value removes the variable (invisible-playwright's launch_env())
+        for name, value in (extra_env or {}).items():
+            if value is None:
+                self.env.pop(name, None)
+            else:
+                self.env[name] = value
 
     def place_pointer(self, width: int, height: int):
         """Anywhere on a new screen, while the browser shows a blank page: the site's first event is
@@ -247,7 +271,7 @@ class Browser:
     def __init__(self, proxy: Optional[dict] = None, main_world: bool = False):
         self.proxy = proxy
         self.relay: Optional[ConnectToRelay] = None
-        self.main_world = main_world
+        self.main_world = main_world or BROWSER_ENGINE == "invisible"
         self.requests = 0
         self.page_requests = PAGE_REQUESTS
         self.display: Optional[Display] = None
@@ -284,13 +308,29 @@ class Browser:
         if proxy:
             logging.debug("Using browser proxy: %s", proxy["server"])
             options["proxy"] = proxy
-        # geoip would take the language from the proxy's country, and Cloudflare then titles
-        # its challenge "Even geduld..." instead of "Just a moment..." (CHALLENGE_TITLES)
-        language = os.environ.get('LANG', '').split('.')[0]
-        options["locale"] = language.replace('_', '-') if language not in ("", "C", "POSIX") else "en-US"
+        options["locale"] = self._locale()
         if self.display:
             options["virtual_display"] = self.display.name
         return options
+
+    def _invisible_options(self) -> dict:
+        # headless: its own hidden Xvfb screen, read back in _run for the real clicks.
+        # BROWSER_TIMEZONE empty: the zone of the proxy's exit, looked up through it.
+        options = {"headless": utils.get_config_headless(), "humanize": True, "show_cursor": False,
+                   "locale": self._locale(), "timezone": os.environ.get("BROWSER_TIMEZONE", ""),
+                   "extra_prefs": INVISIBLE_PREFS}
+        proxy = self._browser_proxy()
+        if proxy:
+            logging.debug("Using browser proxy: %s", proxy["server"])
+            options["proxy"] = proxy
+        return options
+
+    @staticmethod
+    def _locale() -> str:
+        # geoip would take the language from the proxy's country, and Cloudflare then titles
+        # its challenge "Even geduld..." instead of "Just a moment..." (CHALLENGE_TITLES)
+        language = os.environ.get('LANG', '').split('.')[0]
+        return language.replace('_', '-') if language not in ("", "C", "POSIX") else "en-US"
 
     def _browser_proxy(self) -> Optional[dict]:
         """Playwright's proxy; with connectTo a localhost relay that tunnels to IPs stands in for it."""
@@ -306,18 +346,26 @@ class Browser:
 
     def _run(self, started: Future):
         try:
+            invisible = BROWSER_ENGINE == "invisible"
             if os.name == 'nt':
                 self.keys, lock_key = WinKeys(), "desktop"
-            else:
+            elif not invisible:
                 if utils.get_config_headless():
                     self.display = Display()
                 display = self.display.name if self.display else os.environ.get("DISPLAY", "")
                 self.keys, lock_key = XKeys(display), display
-            self.input_lock = _INPUT_LOCKS[lock_key]
-            with Camoufox(**self._launch_options()) as browser:
+            launcher = InvisiblePlaywright(**self._invisible_options()) if invisible \
+                else Camoufox(**self._launch_options())
+            with launcher as browser:
+                hidden = getattr(launcher, "_virtual_display", None) if invisible else None
+                if self.keys is None:
+                    env = hidden.launch_env() if hidden else {}
+                    display = env.get("DISPLAY") or os.environ.get("DISPLAY", "")
+                    self.keys, lock_key = XKeys(display, env), display
+                self.input_lock = _INPUT_LOCKS[lock_key]
                 # browser.new_page()'s own context takes no second page, and new_tab() needs one
                 self.page = browser.new_context().new_page()
-                if self.display:
+                if self.display or hidden:
                     self.keys.place_pointer(Display.WIDTH, Display.HEIGHT)
                 self.user_agent = self._read_user_agent()
                 started.set_result(None)

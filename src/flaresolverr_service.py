@@ -1,4 +1,5 @@
 import base64
+import importlib.metadata
 import logging
 import platform
 import sys
@@ -9,10 +10,10 @@ from random import uniform
 from typing import Callable, Optional
 from urllib.parse import unquote, unquote_plus, quote
 
-from playwright.sync_api import Error as PlaywrightError
 
 import utils
-from browser import Browser
+import browser as browser_engine
+from browser import Browser, PlaywrightError
 from tabs import TabBrowser
 from dtos import (STATUS_ERROR, STATUS_OK, ChallengeResolutionResultT,
                   ChallengeResolutionT, HealthResponse, IndexResponse,
@@ -85,13 +86,16 @@ def test_browser_installation():
     logging.info("Testing web browser installation...")
     logging.info("Platform: " + platform.platform())
 
-    try:
-        camoufox_path = utils.get_camoufox_path()
-    except Exception as e:
-        logging.error("Camoufox web browser not installed! Run 'python -m camoufox fetch'. " + str(e))
-        sys.exit(1)
-    logging.info("Camoufox path: " + camoufox_path)
-    logging.info("Camoufox version: " + utils.get_camoufox_version())
+    if browser_engine.BROWSER_ENGINE == "invisible":
+        logging.info("Browser engine: invisible-playwright " + importlib.metadata.version("invisible-playwright"))
+    else:
+        try:
+            camoufox_path = utils.get_camoufox_path()
+        except Exception as e:
+            logging.error("Camoufox web browser not installed! Run 'python -m camoufox fetch'. " + str(e))
+            sys.exit(1)
+        logging.info("Camoufox path: " + camoufox_path)
+        logging.info("Camoufox version: " + utils.get_camoufox_version())
 
     logging.info("Launching web browser...")
     user_agent = utils.get_user_agent()
@@ -204,13 +208,13 @@ def _cmd_request_post(req: V1RequestBase) -> V1ResponseBase:
 
 
 # A widget of its own per token, so one page gives any number of them (~6 s each instead of a
-# page load and a solve). "mw:" runs it in the page's world, where window.turnstile lives: only a
-# session created with "main_world" launches its browser with main_world_eval.
-TURNSTILE_READY_JS = "mw:() => Boolean(window.turnstile && window.turnstile.render)"
+# page load and a solve). MAIN_WORLD runs it in the page's world, where window.turnstile lives: on
+# Camoufox only a session created with "main_world" launches its browser with main_world_eval.
+TURNSTILE_READY_JS = browser_engine.MAIN_WORLD + "() => Boolean(window.turnstile && window.turnstile.render)"
 # The outcome is polled, not awaited, so the widget can be pressed while it waits. A widget that is
 # pressed is drawn always and fixed in the window: with "interaction-only" it stays hidden until
 # Turnstile decides it needs a person, and Montana's then timed out
-TURNSTILE_RENDER_JS = """mw:([siteKey, cData, action, press]) => {
+TURNSTILE_RENDER_JS = browser_engine.MAIN_WORLD + """([siteKey, cData, action, press]) => {
     const state = window.__fsTurnstile = {token: null, error: null, widget: null};
     const holder = state.holder = document.createElement("div");
     if (press) holder.style.cssText = "position:fixed;left:40px;top:40px;z-index:2147483647";
@@ -227,10 +231,10 @@ TURNSTILE_RENDER_JS = """mw:([siteKey, cData, action, press]) => {
     if (action) options.action = action;
     state.widget = window.turnstile.render(holder, options);
 }"""
-TURNSTILE_STATE_JS = """mw:() => { const s = window.__fsTurnstile; if (!s) return null;
+TURNSTILE_STATE_JS = browser_engine.MAIN_WORLD + """() => { const s = window.__fsTurnstile; if (!s) return null;
     const r = s.holder.getBoundingClientRect();
     return {token: s.token, error: s.error, box: {x: r.x, y: r.y, width: r.width, height: r.height}}; }"""
-TURNSTILE_REMOVE_JS = """mw:() => { const s = window.__fsTurnstile; if (!s) return;
+TURNSTILE_REMOVE_JS = browser_engine.MAIN_WORLD + """() => { const s = window.__fsTurnstile; if (!s) return;
     if (s.widget !== null) window.turnstile.remove(s.widget); s.holder.remove(); delete window.__fsTurnstile; }"""
 TURNSTILE_LOAD_JS = """() => { const s = document.createElement("script");
     s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; document.head.appendChild(s); }"""

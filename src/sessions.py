@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Tuple
 from uuid import uuid1
 
-from browser import Browser
+from browser import BROWSER_ENGINE, Browser
 from tabs import TabBrowser
 
 
@@ -51,6 +51,8 @@ class SessionsStorage:
         if self.exists(session_id):
             return self.sessions[session_id], False
 
+        if (tab or tabs) and BROWSER_ENGINE != "camoufox":
+            raise Exception("Tab sessions need BROWSER_ENGINE=camoufox.")
         if tab:
             browser = TabBrowser(proxy, host=self.host(tab))
         elif tabs:
