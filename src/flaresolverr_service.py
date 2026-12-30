@@ -59,6 +59,8 @@ PRESS_SETTLE_TIMEOUT = 20
 CHECKBOX_INSET = 25
 # a box this size is the widget, not the page around the hidden input
 WIDGET_MIN_WIDTH, WIDGET_MIN_HEIGHT, WIDGET_MAX_HEIGHT = 40, 20, 120
+# Turnstile's normal width, placed inside a wider row by the site's text-align
+WIDGET_WIDTH = 300
 # a job past its deadline is still inside a Playwright call; give it time to come back
 CALL_GRACE = 30
 SESSIONS_STORAGE = SessionsStorage()
@@ -418,7 +420,18 @@ def _widget_box(page, keys=None) -> Optional[dict]:
         box = _sized_box(page, element)
         if box and (frame in cloudflare or _inside(box, row[1])):
             return _scrolled_box(page, element, keys)
-    return _scrolled_box(page, row[0], keys) if row else None
+    if not row:
+        return None
+    box = _scrolled_box(page, row[0], keys)
+    # Camoufox can give the frame neither url nor box (Montana, Pennsylvania); the row is then all
+    # there is. The widget is drawn inline, so the site's text-align places it in the row:
+    # Montana centres it, Pennsylvania leaves it on the left
+    if box and box["width"] > WIDGET_WIDTH:
+        align = _transient(page, lambda: row[0].evaluate("e => getComputedStyle(e).textAlign"))
+        spare = box["width"] - WIDGET_WIDTH
+        shift = spare / 2 if align == "center" else spare if align in ("right", "end") else 0
+        box = dict(box, x=box["x"] + shift, width=WIDGET_WIDTH)
+    return box
 
 
 def _input_row(page):
@@ -745,7 +758,7 @@ def _evil_logic(req: V1RequestBase, browser: Browser, method: str, deadline: Dea
 
     browser_wait_timeout = utils.get_config_browser_wait_timeout()
     attempt = 0
-    if challenge_found:
+    while challenge_found:
         while True:
             attempt = attempt + 1
             # wait until the title changes
@@ -782,7 +795,15 @@ def _evil_logic(req: V1RequestBase, browser: Browser, method: str, deadline: Dea
         # the page behind the challenge is still parsing: its content would stop mid-<head>
         while _transient(page, lambda: page.wait_for_load_state("load", timeout=deadline.ms()) or True) is None:
             deadline.check()
+        # Cloudflare can take the answer and still challenge the next load (it keeps refusing the IP):
+        # that page is no solution
+        if _title(page) in CHALLENGE_TITLES:
+            logging.info("Challenge came back after the redirect")
+            html_element = _html_handle(page)
+            continue
+        break
 
+    if challenge_found:
         logging.info("Challenge solved!")
         res.message = "Challenge solved!"
     else:
