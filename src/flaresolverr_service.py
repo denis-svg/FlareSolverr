@@ -207,25 +207,36 @@ def _cmd_request_post(req: V1RequestBase) -> V1ResponseBase:
 # page load and a solve). "mw:" runs it in the page's world, where window.turnstile lives: only a
 # session created with "main_world" launches its browser with main_world_eval.
 TURNSTILE_READY_JS = "mw:() => Boolean(window.turnstile && window.turnstile.render)"
-TURNSTILE_RENDER_JS = """mw:async ([siteKey, timeoutMs]) => {
-    const holder = document.createElement("div");
+# The outcome is polled, not awaited, so the widget can be pressed while it waits. A widget that is
+# pressed is drawn always and fixed in the window: with "interaction-only" it stays hidden until
+# Turnstile decides it needs a person, and Montana's then timed out
+TURNSTILE_RENDER_JS = """mw:([siteKey, cData, action, press]) => {
+    const state = window.__fsTurnstile = {token: null, error: null, widget: null};
+    const holder = state.holder = document.createElement("div");
+    if (press) holder.style.cssText = "position:fixed;left:40px;top:40px;z-index:2147483647";
     document.body.appendChild(holder);
-    let widgetId = null;
-    try {
-        return await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error("turnstile timeout")), timeoutMs);
-            widgetId = window.turnstile.render(holder, {
-                sitekey: siteKey,
-                appearance: "interaction-only",
-                callback: (token) => { clearTimeout(timer); resolve(token); },
-                "error-callback": (code) => { clearTimeout(timer); reject(new Error("turnstile error " + code)); },
-            });
-        });
-    } finally {
-        if (widgetId !== null) window.turnstile.remove(widgetId);
-        holder.remove();
-    }
+    const options = {
+        sitekey: siteKey,
+        appearance: press ? "always" : "interaction-only",
+        callback: (token) => { state.token = token; },
+        "error-callback": (code) => { state.error = String(code); return true; },
+    };
+    // Montana's own widget never retries; a retry is another unanswered challenge on its IP
+    if (press) options.retry = "never";
+    if (cData) options.cData = cData;
+    if (action) options.action = action;
+    state.widget = window.turnstile.render(holder, options);
 }"""
+TURNSTILE_STATE_JS = """mw:() => { const s = window.__fsTurnstile; if (!s) return null;
+    const r = s.holder.getBoundingClientRect();
+    return {token: s.token, error: s.error, box: {x: r.x, y: r.y, width: r.width, height: r.height}}; }"""
+TURNSTILE_REMOVE_JS = """mw:() => { const s = window.__fsTurnstile; if (!s) return;
+    if (s.widget !== null) window.turnstile.remove(s.widget); s.holder.remove(); delete window.__fsTurnstile; }"""
+TURNSTILE_LOAD_JS = """() => { const s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; document.head.appendChild(s); }"""
+TURNSTILE_LOAD_WAIT = 5
+# a pressed widget is not ready to take the press at once, and a press can go unanswered
+TURNSTILE_FIRST_PRESS, TURNSTILE_PRESS_EVERY = 5, 13
 
 
 def _cmd_request_turnstile(req: V1RequestBase) -> V1ResponseBase:
@@ -241,13 +252,18 @@ def _cmd_request_turnstile(req: V1RequestBase) -> V1ResponseBase:
     def token(browser: Browser) -> ChallengeResolutionResultT:
         page = browser.page_for_request()
         page.set_default_timeout(deadline.ms())
-        if page.url != req.url or not _transient(page, lambda: page.evaluate(TURNSTILE_READY_JS), False):
+        if page.url != req.url:
             page.goto(req.url, wait_until="domcontentloaded")
-            # wait_for_function takes no "mw:" script: polled instead
-            if not _wait(deadline, lambda: _transient(page, lambda: page.evaluate(TURNSTILE_READY_JS), False), deadline.left()):
+        # wait_for_function takes no "mw:" script: polled instead
+        ready = lambda: _transient(page, lambda: page.evaluate(TURNSTILE_READY_JS), False)
+        if not _wait(deadline, ready, TURNSTILE_LOAD_WAIT):
+            # Montana loads Turnstile only once its guard wants a token
+            logging.debug("No Turnstile on the page, loading it")
+            page.evaluate(TURNSTILE_LOAD_JS)
+            if not _wait(deadline, ready, deadline.left()):
                 raise Exception("Turnstile did not load on the page")
         sol = ChallengeResolutionResultT({})
-        sol.turnstile_token = page.evaluate(TURNSTILE_RENDER_JS, [req.sitekey, max(1000, deadline.ms() - 2000)])
+        sol.turnstile_token = _render_turnstile(browser, page, req, deadline)
         sol.url = page.url
         sol.status = 200
         sol.userAgent = browser.user_agent
@@ -264,6 +280,33 @@ def _cmd_request_turnstile(req: V1RequestBase) -> V1ResponseBase:
     res.message = "Turnstile token rendered"
     res.solution = solution
     return res
+
+
+def _render_turnstile(browser: Browser, page, req: V1RequestBase, deadline: Deadline) -> str:
+    page.evaluate(TURNSTILE_RENDER_JS, [req.sitekey, req.cdata, req.action, bool(req.press)])
+    try:
+        started = time.monotonic()
+        next_press = started + TURNSTILE_FIRST_PRESS + uniform(0, 1.5)
+        while True:
+            state = page.evaluate(TURNSTILE_STATE_JS)
+            if state is None:
+                raise Exception("The page left while the Turnstile widget was out")
+            if state["token"]:
+                return state["token"]
+            if state["error"]:
+                raise Exception("turnstile error " + state["error"])
+            if deadline.left() < 2:
+                raise Exception("turnstile timeout")
+            box = state["box"]
+            if req.press and time.monotonic() >= next_press and box["height"] > WIDGET_MIN_HEIGHT:
+                with browser.input_lock:
+                    _real_click(browser, page, box["x"] + CHECKBOX_INSET + uniform(-3, 3),
+                                box["y"] + box["height"] / 2 + uniform(-3, 3))
+                logging.debug("Turnstile widget pressed after %.1f s", time.monotonic() - started)
+                next_press = time.monotonic() + TURNSTILE_PRESS_EVERY + uniform(0, 2)
+            time.sleep(0.5)
+    finally:
+        _transient(page, lambda: page.evaluate(TURNSTILE_REMOVE_JS))
 
 
 def _page_requests(value) -> Optional[int]:
@@ -509,17 +552,20 @@ def _mouse_press(browser: Browser) -> bool:
     box = _widget_box(page, browser.keys)
     if box is None:
         return False
-    x = box["x"] + CHECKBOX_INSET + uniform(-3, 3)
-    y = box["y"] + box["height"] / 2 + uniform(-3, 3)
+    logging.debug("Widget box %s", box)
+    _real_click(browser, page, box["x"] + CHECKBOX_INSET + uniform(-3, 3), box["y"] + box["height"] / 2 + uniform(-3, 3))
+    return True
+
+
+def _real_click(browser: Browser, page, x: float, y: float):
+    """A click at page point x, y with the real pointer where there is one."""
     if not hasattr(browser.keys, "click"):
         page.mouse.click(x, y)
-        return True
+        return
     # where the page's viewport sits on the screen
     left, top, scale = page.evaluate("() => [window.mozInnerScreenX, window.mozInnerScreenY, window.devicePixelRatio]")
-    logging.debug("Widget box %s, viewport at %s,%s", box, left, top)
     browser.keys.focus(page)
     browser.keys.click(round((left + x) * scale), round((top + y) * scale))
-    return True
 
 
 def _keys_press(browser: Browser, num_tabs: int) -> bool:

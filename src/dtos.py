@@ -64,6 +64,11 @@ class V1RequestBase(object):
     tabs_till_verify : int = None
     # request.turnstile: the site's Turnstile key, rendered again in the session's open page
     sitekey: str = None
+    # request.turnstile: the site's own cData and action, which its server can check in the token
+    cdata: str = None
+    action: str = None
+    # request.turnstile: press the widget with the session's real click when it waits for a person
+    press: bool = None
 
     def __init__(self, _dict):
         self.__dict__.update(_dict)
