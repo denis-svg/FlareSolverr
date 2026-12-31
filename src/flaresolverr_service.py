@@ -761,9 +761,11 @@ def _evil_logic(req: V1RequestBase, browser: Browser, method: str, deadline: Dea
     # set cookies if required
     if req.cookies is not None and len(req.cookies) > 0:
         logging.debug(f'Setting cookies...')
-        for cookie in req.cookies:
-            page.context.clear_cookies(name=cookie['name'])
-            page.context.add_cookies([_to_playwright_cookie(cookie, page.url)])
+        # The cookies of those names go first; invisible's engine refuses clear_cookies(name=...)
+        names = {cookie['name'] for cookie in req.cookies}
+        kept = [c for c in page.context.cookies() if c['name'] not in names]
+        page.context.clear_cookies()
+        page.context.add_cookies(kept + [_to_playwright_cookie(cookie, page.url) for cookie in req.cookies])
         # reload the page
         if method == 'POST':
             _post_request(req, page)
